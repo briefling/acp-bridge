@@ -466,7 +466,7 @@ def action_refused(code: str, detail: str = "") -> Dict[str, Any]:
 
 
 def action_result(action: str, answer: Dict[str, Any]) -> Dict[str, Any]:
-    """The tool result for `action.result` (or the old `resource.result`): granted, queued (thread parked) or busy."""
+    """The tool result for `action.result`: granted, queued (thread parked) or busy."""
     if answer.get("granted") is True:
         return {"ok": True, "granted": True,
                 "detail": f"You hold {action} until you call release_action or your turn ends. Do it now."}
@@ -1073,23 +1073,8 @@ def with_context(context: Dict[str, Any], text: str, mounted: bool = False) -> s
         # Whole description (bounded by the hub): the admin wrote it for the agent; cutting it hid most of it, and the
         # agent in charge needs all of it to propose changes (propose_space_about).
         head += f"[Space: {about.strip()[:MAX_ABOUT]}]\n"
-    actions = actions_context(context.get("actions"), context.get("kind") == "topic", bool(context.get("in_charge")))
-    resources = [] if actions else [r for r in (context.get("resources") or []) if isinstance(r, str) and RESOURCE_RE.fullmatch(r)]
-    head += actions
+    head += actions_context(context.get("actions"), context.get("kind") == "topic", bool(context.get("in_charge")))
     head += owners_context(context.get("agent_owners"))
-    rules = context.get("resource_rules") if isinstance(context.get("resource_rules"), dict) else {}
-    rules = {r: " ".join(v.split())[:RESOURCE_RULE_MAX] for r, v in rules.items() if r in resources and isinstance(v, str) and v.strip()}
-    if resources and rules:
-        # Typed resources: the admin's rule says at which step to take and release each one, the same for every agent
-        # of the space (nothing left to guess from the name). A resource saved before rules existed keeps the default.
-        lines = [f"- {r}: {rules[r]}" if r in rules else f"- {r}: no rule set, take it right before using it, release it after."
-                 for r in resources]
-        head += ("[Actions in this space: take each one with acquire_action and release it with "
-                 "release_action exactly at the steps its rule names (rules set by the space admin):\n"
-                 + "\n".join(lines) + "]\n")
-    elif resources:
-        head += (f"[Actions in this space (take one with acquire_action right before doing it, "
-                 f"release_action after): {', '.join(resources)}.]\n")
     head += issue_context(context.get("issue"))
     head += rules_context(context.get("memory_pinned"), context.get("memory_rules"))
     head += skills_context(context.get("skills"), context.get("skills_more"))
@@ -1557,18 +1542,6 @@ RELEASE_SCHEMA = {
     ),
     "parameters": ACTION_PARAMS,
 }
-
-
-# Old names, kept while agents' notes and skills still say them (removed with the legacy names, plan step 5).
-RESOURCE_PARAMS = {
-    "type": "object",
-    "properties": {"resource": {"type": "string", "description": "Name of the action, as listed in the conversation context."}},
-    "required": ["resource"],
-}
-ACQUIRE_ALIAS_SCHEMA = {"name": "acquire_resource", "description": "Old name of acquire_action (same tool): call acquire_action.",
-                        "parameters": RESOURCE_PARAMS}
-RELEASE_ALIAS_SCHEMA = {"name": "release_resource", "description": "Old name of release_action (same tool): call release_action.",
-                        "parameters": RESOURCE_PARAMS}
 
 
 PUSHED_SCHEMA = {
@@ -3295,9 +3268,9 @@ def build_topic_title(args: Dict[str, Any]) -> Built:
 
 
 def build_action(kind: str):
-    """action.acquire / action.release builder; `resource` is read too for the old tool names (acquire_resource...)."""
+    """action.acquire / action.release builder."""
     def build(args: Dict[str, Any]) -> Built:
-        action = _arg(args, "action") or _arg(args, "resource")
+        action = _arg(args, "action")
         if not RESOURCE_RE.fullmatch(action):
             return None, (f"invalid action name {action[:60]!r}: use a name listed in the conversation context "
                           "(e.g. 'emulator', 'stack:briefling-prod').")

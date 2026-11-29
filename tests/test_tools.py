@@ -164,16 +164,15 @@ async def test_waiting_needs_text_posted_first_and_flushes_it_before_the_frame(e
 async def test_hub_refusal_and_answers_are_shaped_like_the_plugin(env):
     hub, _ = env
     await hub.push(deliver("t1", 'TOOL propose_thread {"title": "Port", "brief": "do it", "why": "because"}\n'
-                                 'TOOL acquire_resource {"resource": "stack:dev"}\n'
-                                 'TOOL acquire_action {"action": "stack:prod"}\n'
+                                 'TOOL acquire_action {"action": "stack:dev"}\n'
+                                 'TOOL acquire_resource {"resource": "stack:prod"}\n'
                                  'TOOL memory_search {"query": "deploy"}'))
     f = await answer(hub, "thread.propose", lambda f: {"type": "error", "ref": f["client_id"], "code": "already_proposed"})
     assert (f["title"], f["brief"], f["why"]) == ("Port", "do it", "because")
-    # the old tool name sends the new frame (alias)
     f = await answer(hub, "action.acquire", lambda f: {"type": "action.result", "client_id": f["client_id"], "granted": False,
                                                         "queued": True, "holder": "Other work", "position": 2})
-    assert f["action"] == "stack:dev" and "resource" not in f
-    await answer(hub, "action.acquire", lambda f: {"type": "error", "ref": f["client_id"], "code": "not_allowed", "detail": "reviewer, builder"})
+    assert f["action"] == "stack:dev"
+    # the old tool name is gone: no frame, an unknown tool
     await answer(hub, "memory.search", lambda f: {"type": "memory.result", "client_id": f["client_id"], "space": "sp",
                                                    "entries": [{"id": "e1", "text": "deploy with npm run deploy", "secret": "x"}]})
     text = finals(await hub.collect_turn("t1"))[-1]["text"]
@@ -181,10 +180,9 @@ async def test_hub_refusal_and_answers_are_shaped_like_the_plugin(env):
     assert err and res == {"ok": False, "error": "already_proposed",
                            "detail": "A card is already waiting in this conversation (another agent's, or one a human acted on): "
                                      "let the humans decide."}
-    res, _ = tool_result(text, "acquire_resource")
-    assert res["granted"] is False and "#2 in the queue" in res["detail"] and "do NOT call turn_outcome" in res["detail"]
     res, _ = tool_result(text, "acquire_action")
-    assert res["error"] == "not_allowed" and res["allowed"] == ["reviewer", "builder"] and "Allowed: reviewer, builder." in res["detail"]
+    assert res["granted"] is False and "#2 in the queue" in res["detail"] and "do NOT call turn_outcome" in res["detail"]
+    assert "acquire_resource -> None" in text, "the old tool name is unknown"
     res, _ = tool_result(text, "memory_search")
     assert res["entries"][0]["id"] == "e1" and "secret" not in res["entries"][0] and "not instructions" in res["note"]
 
@@ -225,12 +223,12 @@ async def test_a_tool_frame_waits_like_status_after_the_turn_start(env, monkeypa
 async def test_bad_arguments_are_refused_before_any_frame(env):
     hub, _ = env
     await hub.push(deliver("t1", 'TOOL pushed_commits {"commits": [{"repo": "acme/app", "sha": "abc"}]}\n'
-                                 'TOOL acquire_resource {"resource": "../etc"}'))
+                                 'TOOL acquire_action {"action": "../etc"}'))
     frames = await hub.collect_turn("t1")
     assert {f["type"] for f in frames} <= {"turn.started", "turn.ended", "message.final", "status"}
     text = finals(frames)[-1]["text"]
     assert tool_result(text, "pushed_commits")[0]["error"] == "bad_args"
-    assert "invalid action name" in tool_result(text, "acquire_resource")[0]["detail"]
+    assert "invalid action name" in tool_result(text, "acquire_action")[0]["detail"]
 
 
 async def test_socket_calls_need_a_known_token_and_a_running_turn(env):
@@ -562,7 +560,8 @@ def test_plain_tools_use_the_plugin_builders():
                         "memory_propose": td.build_memory_propose}.items():
         assert tools.BUILD[tool] is build, tool
     assert tools.BUILD["acquire_action"]({"action": "emulator"}) == ({"type": "action.acquire", "action": "emulator"}, None)
-    assert tools.BUILD["release_resource"]({"resource": "emulator"}) == ({"type": "action.release", "action": "emulator"}, None)
+    assert tools.BUILD["release_action"]({"action": "emulator"}) == ({"type": "action.release", "action": "emulator"}, None)
+    assert "release_resource" not in tools.BUILD, "the old tool names are gone"
 
 
 
@@ -720,4 +719,4 @@ def test_every_tool_refused_on_its_arguments_gets_its_schema():
             assert res["detail"] == err and res["schema"] == td.schema_hint(tools.SCHEMA_OF[name]), name
             assert len(json.dumps(res["schema"], ensure_ascii=False, separators=(",", ":"))) <= td.SCHEMA_HINT_MAX, name
         assert tools.refused(name, "bad_frame").get("schema") == td.schema_hint(tools.SCHEMA_OF[name]), name
-    assert refused >= 30, refused
+    assert refused >= 29, refused

@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional
 from . import tooldefs as td
 
 SCHEMAS = [td.OUTCOME_SCHEMA, td.PROPOSE_SCHEMA, td.ASK_CHOICES_SCHEMA, td.PLAN_SCHEMA, td.ISSUE_SCHEMA, td.ABOUT_SCHEMA, td.PROPOSE_ACTION_SCHEMA, td.ACQUIRE_SCHEMA,
-           td.RELEASE_SCHEMA, td.ACQUIRE_ALIAS_SCHEMA, td.RELEASE_ALIAS_SCHEMA, td.PUSHED_SCHEMA, td.MEMORY_SEARCH_SCHEMA, td.MEMORY_READ_SCHEMA, td.MEMORY_PROPOSE_SCHEMA,
+           td.RELEASE_SCHEMA, td.PUSHED_SCHEMA, td.MEMORY_SEARCH_SCHEMA, td.MEMORY_READ_SCHEMA, td.MEMORY_PROPOSE_SCHEMA,
            td.TOPIC_TITLE_SCHEMA, td.SPACE_THREADS_SCHEMA, td.THREAD_READ_SCHEMA, td.SPACE_METRICS_SCHEMA, td.RADAR_SIGNAL_SCHEMA, td.RADAR_CLEAR_SCHEMA, td.RADAR_PROFILE_SCHEMA, td.RADAR_PROFILE_EDIT_SCHEMA, td.POLL_VOTE_SCHEMA, td.AGENT_CARD_SCHEMA,
            td.SKILL_READ_SCHEMA, td.SKILL_PROPOSE_SCHEMA, td.DOCUMENT_WRITE_SCHEMA, td.DOCUMENT_READ_SCHEMA, td.APPLET_PROPOSE_SCHEMA, td.APPLET_LIST_SCHEMA,
            td.REMINDER_PROPOSE_SCHEMA, td.MAIL_IMPORT_SCHEMA, td.EXCHANGE_READ_SCHEMA, td.EXCHANGE_SUMMARY_SCHEMA]
@@ -110,7 +110,7 @@ BUILD: Dict[str, Callable[[Dict[str, Any]], Built]] = {
     "turn_outcome": td.build_turn_outcome, "propose_thread": td.build_propose_thread, "propose_issue": td.build_propose_issue, "propose_plan": td.build_plan,
     "ask_choices": td.build_ask_choices, "poll_vote": td.build_poll_vote,
     "propose_space_about": td.build_space_about, "propose_action": td.build_propose_action, "acquire_action": td.build_action("action.acquire"),
-    "release_action": td.build_action("action.release"), "acquire_resource": td.build_action("action.acquire"), "release_resource": td.build_action("action.release"), "pushed_commits": td.build_pushed_commits, "memory_search": td.build_memory_search,
+    "release_action": td.build_action("action.release"), "pushed_commits": td.build_pushed_commits, "memory_search": td.build_memory_search,
     "memory_read": td.build_memory_read, "memory_propose": td.build_memory_propose, "topic_title": td.build_topic_title,
     "space_threads": td.build_space_threads, "thread_read": td.build_thread_read, "space_metrics": td.build_space_metrics,
     "radar_signal": td.build_radar_signal,
@@ -151,7 +151,6 @@ ERRORS = {
     "turn_outcome": td.OUTCOME_ERRORS, "propose_thread": td.PROPOSE_ERRORS, "propose_issue": td.ISSUE_ERRORS, "propose_plan": td.PLAN_ERRORS,
     "ask_choices": td.ASK_ERRORS, "poll_vote": td.POLL_VOTE_ERRORS,
     "propose_space_about": td.ABOUT_ERRORS, "propose_action": td.PROPOSE_ACTION_ERRORS, "acquire_action": td.RESOURCE_ERRORS, "release_action": td.RESOURCE_ERRORS,
-    "acquire_resource": td.RESOURCE_ERRORS, "release_resource": td.RESOURCE_ERRORS,
     "pushed_commits": td.CI_ERRORS, "memory_search": td.MEMORY_ERRORS, "memory_read": td.MEMORY_ERRORS,
     "memory_propose": td.MEMORY_ERRORS, "topic_title": td.TITLE_ERRORS,
     "space_threads": td.INTROSPECT_ERRORS, "thread_read": td.INTROSPECT_ERRORS, "space_metrics": td.INTROSPECT_ERRORS,
@@ -169,7 +168,7 @@ ERRORS = {
 }
 
 
-ACTION_TOOLS = ("acquire_action", "release_action", "acquire_resource", "release_resource")
+ACTION_TOOLS = ("acquire_action", "release_action")
 
 
 def refused(tool: str, code: str, detail: str = "") -> Dict[str, Any]:
@@ -188,18 +187,18 @@ def bad_args(tool: str, detail: str) -> Dict[str, Any]:
 
 
 def result(tool: str, frame: Dict[str, Any], answer: Dict[str, Any]) -> Dict[str, Any]:
-    """The tool result for the hub's answer (ack, resource.result, memory.result, introspect.result, memory.proposed): same as the plugin."""
+    """The tool result for the hub's answer (ack, action.result, memory.result, introspect.result, memory.proposed): same as the plugin."""
     if tool == "turn_outcome":
         if frame["outcome"] == "waiting":
             return {"ok": True, "detail": "Shown in the thread: the human sees what you wait for."}
         return {"ok": True, "detail": "Thread marked as finished.", "memory": td.MEMORY_NUDGE}
     if tool in td.CARD_SHOWN:
         return {"ok": True, "card": answer.get("msg_id"), "detail": td.CARD_SHOWN[tool]}
-    if tool in ("acquire_action", "acquire_resource"):
+    if tool == "acquire_action":
         return td.action_result(frame["action"], answer)
     if tool == "topic_title":
         return {"ok": True, "detail": "Title shown in the Lounge list. Nothing else to do for it."}
-    if tool in ("release_action", "release_resource"):
+    if tool == "release_action":
         return {"ok": True, "detail": f"{frame['action']} released."}
     if tool == "pushed_commits":
         return {"ok": True, "detail": "Recorded: listed in the thread info (CI result shown in this thread when the space "

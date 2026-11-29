@@ -394,12 +394,13 @@ def test_prompt_text_frames_context_as_data():
 
 def test_prompt_text_gives_the_plugin_context():
     f = deliver("t1", "go", kind="topic")
-    f["context"].update({"space_about": "Project X", "resources": ["stack:dev"], "repos": ["acme/app"],
-                         "resource_rules": {"stack:dev": "Take before cdk deploy, release after."}})
+    f["context"].update({"space_about": "Project X", "repos": ["acme/app"],
+                         "actions": [{"name": "stack:dev", "rule": "Take before cdk deploy, release after.", "agents": [], "max": 1, "go": True}]})
     t = prompt_text(f)
     assert t.startswith('[briefling Lounge topic "Port Kiro", message from Ada]\n[Space: Project X]\n')
     assert "acquire_action" in t and "acme/app" in t and "propose_thread tool" in t
-    assert "- stack:dev: Take before cdk deploy, release after." in t, "the admin's rule reaches ACP agents too"
+    assert "- stack:dev (any agent; 1 thread at a time; needs a human's go): Take before cdk deploy, release after." in t, \
+        "the admin's rule reaches ACP agents too"
     owned = prompt_text({**f, "context": {**f["context"], "agent_owners": [{"agent": "Ada", "owner": "Grace"}]}})
     assert "[Human owner of each agent of this space: Ada -> Grace. " in owned, "the agents' owners reach ACP agents too"
     rules = prompt_text({**f, "context": {**f["context"], "memory_pinned": [{"id": "r1", "title": "Token economy", "text": "Read by range."}],
