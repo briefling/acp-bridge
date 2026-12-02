@@ -454,7 +454,7 @@ RESOURCE_ERRORS = {
     "not_allowed": ("You are not allowed to take this action. Do NOT do it: tell the human which agents may "
                     "(listed here), so they call one of them."),
     "no_go": ("This action needs a human's go: this turn was not asked by a human (another agent's mention woke "
-              "you). Do NOT do it: ask the human for the go and stop."),
+              "you, and passed on no go for this action). Do NOT do it: ask the human for the go and stop."),
     "forbidden": "Not allowed for this instance.",
     "bad_frame": "Invalid action name.",
     "queued": QUEUED_REFUSAL,
@@ -1020,7 +1020,10 @@ def actions_context(actions: Any, topic: bool, guest: bool) -> str:
     return ("[Actions in this space: take each one with acquire_action right before doing it and release it with "
             "release_action, at the steps its rule names (rules set by the space admin). Only the listed agents may "
             "take one (ask a human to call one of them otherwise); a human's go means a turn a human asked you for, "
-            "never one woken by another agent's mention." + where + "\n" + "\n".join(lines) + "]\n")
+            "never one woken by another agent's mention, unless that mention passed you its human's go for one "
+            "action (the relayed message says so). Not allowed yourself, in a turn a human asked you for: @mention an "
+            "allowed agent and write the action's exact name in that message; it gets your human's go for that "
+            "action, for that turn only." + where + "\n" + "\n".join(lines) + "]\n")
 
 
 OWNERS_LISTED = 10
