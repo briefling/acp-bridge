@@ -46,7 +46,7 @@ from .acp import AcpAgent, AcpError, allow_once_option
 from .join import PROTOCOL, PROTOCOL_VERSION, proxy_for
 from . import __version__, mcp_http, perms, selfupdate
 from .mcp import SOCKET_ENV, TOKEN_ENV
-from .tooldefs import FLOW_PREAMBLE, HUB_UNREACHABLE, NO_TEXT, reply_hint, with_context
+from .tooldefs import FLOW_PREAMBLE, HUB_UNREACHABLE, NO_TEXT, SHOW_HINT_DOC, reply_hint, with_context
 from .flowhost import FlowError, HubAnswer
 from .flowrunner import FlowGateway, FlowRunner
 
@@ -128,7 +128,8 @@ def prompt_text(frame: Dict[str, Any], sent: Optional[Set[str]] = None, voice: s
     kind = "Lounge topic" if ctx.get("kind") == "topic" else "thread"
     title = str(ctx.get("title") or "")[:200]
     who = str(frame.get("author_name") or "a human")[:100]
-    head = f"[briefling {kind} \"{title}\", message from {who}]\n"
+    # The plugin's platform_hint line on showing things, without preview_share (the bridge has none).
+    head = f"[briefling {kind} \"{title}\", message from {who}. {SHOW_HINT_DOC}]\n"
     head += att.listing(frame_files(frame), sent or set(), {k: v for k, v in poster_names(frame).items() if k})
     return head + with_context(ctx, voice + reply_hint(msg) + str(msg.get("text") or ""))
 
