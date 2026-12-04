@@ -399,6 +399,15 @@ def test_skill_tools_shared_with_the_plugin():
     assert not err and ok == {"type": "skill.propose", "name": "run-e2e", "description": "Run e2e", "text": "npm run e2e", "tags": ["test"], "sources": ["docs/e2e.md"]}
     assert tools.result("skill_propose", ok, {"id": "k", "name": "run-e2e", "status": "pending"})["status"] == "pending"
     assert tools.result("skill_read", {"type": "skill.read", "name": "x"}, {"space": "s1", "skills": []})["skill"] is None
+    # proposals still waiting: served apart, marked not validated, never mixed with the published text
+    pub = {"id": "k1", "name": "x", "description": "d", "text": "published", "sources": ["s"], "author": "a", "at": 1}
+    wait = {**pub, "id": "k2", "text": "waiting", "at": 2, "status": "pending", "imported": True}
+    r = tools.result("skill_read", {"type": "skill.read", "name": "x"}, {"space": "s1", "skills": [pub], "pending": [wait], "pending_more": 1})
+    assert r["skill"]["text"] == "published" and r["pending"] == [{"name": "x", "description": "d", "text": "waiting", "sources": ["s"], "author": "a", "at": 2, "imported": True}]
+    assert "NOT validated" in r["pending_note"] and "1 older one not shown" in r["pending_note"]
+    assert "pending" not in tools.result("skill_read", {"type": "skill.read", "name": "x"}, {"space": "s1", "skills": [pub]})
+    d = tools.result("skill_propose", {"type": "skill.propose", "name": "x"}, {"id": "k3", "name": "x", "status": "pending", "update": True, "superseded": 2})["detail"]
+    assert "replaces the 2 proposals" in d
     assert "skill_read without a name" in tools.refused("skill_read", "not_found")["detail"]
 
 
