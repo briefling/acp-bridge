@@ -652,6 +652,67 @@ def with_schema(result: Dict[str, Any], schema: Any) -> Dict[str, Any]:
     return {**result, "schema": hint, "note": SCHEMA_NOTE} if hint is not None else result
 
 
+# Hub passes (Radar, memory upkeep, mail summaries, topic titles): one tool, `pass_submit` {kind, data}, instead of one
+# tool per result, so an agent at work sees one catalogue line it has no reason to call. The kinds keep the old tool
+# names and their arguments (`data`); the frames sent to the hub are unchanged. The hub names `pass_submit` in a pass's
+# prompt only to an instance from protocol/plugin.ts PASS_SUBMIT_SINCE on (older ones still have the 11 tools).
+PASS_TOOL = "pass_submit"
+PASS_KINDS = ("radar_signal", "radar_clear", "radar_profile", "memory_review", "memory_compact", "memory_tag",
+              "memory_tag_merge", "memory_tag_threads", "exchange_read", "exchange_summary", "topic_title")
+
+
+def pass_submit_schema(kinds: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The pass_submit schema over the given kind schemas (each a former tool schema, in PASS_KINDS order): `kind`
+    enum, `data` = that kind's arguments, each kind's description and parameters spelled out in the description (a
+    plain object, no anyOf: every provider takes it)."""
+    names = [k["name"] for k in kinds]
+    assert names and all(n in PASS_KINDS for n in names), names
+    parts = [f"- {k['name']}: {' '.join(k['description'].split())} data = "
+             + json.dumps(schema_hint(k), ensure_ascii=False, separators=(",", ":")) for k in kinds]
+    return {
+        "name": PASS_TOOL,
+        "description": (
+            "Submit the result of a pass briefling started (Radar, memory, mails, title). Only when a briefling message "
+            "asks for a kind of this tool: `kind` = that kind, `data` = its fields, as below. Outside such a pass, never "
+            "call it.\n" + "\n".join(parts)),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": names, "description": "The kind the briefling message names."},
+                "data": {"type": "object", "description": "The kind's fields (listed per kind in this tool's description)."},
+            },
+            "required": ["kind", "data"],
+        },
+    }
+
+
+def pass_args(args: Any, kinds) -> Tuple[Optional[str], Dict[str, Any], Optional[str]]:
+    """pass_submit arguments -> (kind, data, None), or (kind or None, {}, error). A model that flattened the fields next
+    to `kind` (no `data`) gets them taken as `data`."""
+    if not isinstance(args, dict):
+        return None, {}, "arguments must be an object {kind, data}."
+    kind = args.get("kind")
+    if not isinstance(kind, str) or kind not in kinds:
+        return None, {}, f"kind must be one of: {', '.join(kinds)} (the one the briefling message names)."
+    data = args.get("data")
+    if data is None:
+        data = {k: v for k, v in args.items() if k != "kind"}
+    if not isinstance(data, dict):
+        return kind, {}, "data must be an object: the kind's fields."
+    return kind, data, None
+
+
+def pass_schema(kind_schema: Any) -> Any:
+    """What an argument refusal of a pass_submit kind carries: {kind, data} with the kind's own parameters as `data`,
+    in the shape schema_hint reads (a schema with `parameters`)."""
+    if not isinstance(kind_schema, dict) or not isinstance(kind_schema.get("parameters"), dict):
+        return None
+    return {"name": PASS_TOOL, "parameters": {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": [kind_schema["name"]]}, "data": kind_schema["parameters"]},
+        "required": ["kind", "data"]}}
+
+
 # Project memory: protocol/memory.ts limits.
 MEMORY_TEXT_MAX = 400      # a decision or pitfall + why, two sentences (protocol/memory.ts MEMORY_TEXT_MAX)
 
@@ -1172,9 +1233,9 @@ def with_context(context: Dict[str, Any], text: str, mounted: bool = False,
     head += leads_open_context(context.get("leads_open"))
     head += tags_context(context)
     if context.get("name_topic") is True:
-        head += (f"[This new topic has no title yet: call topic_title once with a short title (max {TOPIC_HEADING_MAX} "
-                 "characters, plain text, in the message's language) drawn from the message addressed to you, then "
-                 "answer that message as usual.]\n")
+        head += (f"[This new topic has no title yet: call pass_submit once with kind topic_title and data.title a short "
+                 f"title (max {TOPIC_HEADING_MAX} characters, plain text, in the message's language) drawn from the "
+                 "message addressed to you, then answer that message as usual.]\n")
     marker = addressed_marker(author_name, author_id)
     if not unseen:
         if author_name or author_id:
@@ -1409,15 +1470,16 @@ def tags_context(context: Dict[str, Any]) -> str:
     `context.tag_open`: the space's tag list is under its cap, so a new one may be created (protocol/tags.ts tagMaxOf)."""
     raw = context.get("tag_vocab")
     vocab = [t for t in (raw if isinstance(raw, list) else [])[:TAG_VOCAB_MAX] if isinstance(t, str) and MEMORY_TAG_RE.fullmatch(t)]
-    tool = "topic_title" if context.get("kind") == "topic" else "turn_outcome"
+    # A topic's tags ride on its title (pass_submit kind topic_title, in `data`), a thread's on turn_outcome.
+    tool, field = ("pass_submit kind topic_title", "`data.tags`") if context.get("kind") == "topic" else ("turn_outcome", "`tags`")
     if context.get("tag_open") is True:
         known = f"one of this space's tags when one fits ({', '.join(vocab)}), else " if vocab else ""
-        return (f"[This conversation has no tags yet: when you call {tool}, pass in `tags` 1 or 2 tags saying what it is "
+        return (f"[This conversation has no tags yet: when you call {tool}, pass in {field} 1 or 2 tags saying what it is "
                 f"about: {known}a new short English tag (lower-case slug, e.g. solar, real-estate; never the space's name). "
                 "The space has few tags yet: a new one joins its list.]\n")
     if not vocab:
         return ""
-    return (f"[This conversation has no tags yet: when you call {tool}, pass in `tags` 1 or 2 tags saying what it is "
+    return (f"[This conversation has no tags yet: when you call {tool}, pass in {field} 1 or 2 tags saying what it is "
             f"about, taken only from this space's memory tags (none fits: no tags): {', '.join(vocab)}.]\n")
 
 

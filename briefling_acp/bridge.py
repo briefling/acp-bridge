@@ -1036,6 +1036,11 @@ class Bridge:
     async def tool_call(self, req: Dict[str, Any]) -> Dict[str, Any]:
         """One call from the MCP server: check token, turn and arguments, send the frame, shape the hub's answer."""
         tool, args, token = req.get("tool"), req.get("args"), str(req.get("token") or "")
+        if tool == tl.td.PASS_TOOL:  # a hub pass's result: the kind is the tool from here on (builder, errors, result)
+            kind, data, perr = tl.td.pass_args(args, tl.PASS_KINDS)
+            if perr:
+                return tl.bad_args(kind or tool, perr)
+            tool, args = kind, data
         if (tool not in tl.BUILD and tool not in tl.FLOW_CALLS) or not isinstance(args, dict):
             return {"ok": False, "error": "bad_request", "detail": "unknown tool"}
         thread = self._thread_of(token)

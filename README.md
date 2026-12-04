@@ -85,9 +85,9 @@ How a turn and a tool call flow through the bridge, and what to check when Kiro 
   is handed out: the agent may run where the bridge's disk is not visible.
 - **Cards and mails**: the agent can propose an applet (`applet_propose`, after `applet_list` to update one) and a
   reminder (`reminder_propose`, a one-shot date/time card a member adds), as a Hermes agent does. The mail tools
-  (`mail_import` in a lead's turn, `exchange_read` / `exchange_summary` in the hidden summary run) are listed only in
-  a space whose Exchanges module is on (the hub's deliver says `exchanges: false` otherwise), so they cost nothing
-  elsewhere.
+  (`mail_import` in a lead's turn) is listed only in a space whose Exchanges module is on (the hub's deliver says
+  `exchanges: false` otherwise), so it costs nothing elsewhere. The summary run's reads and summary are kinds of
+  `pass_submit` (below).
 - **Capabilities**: at every connection the bridge announces the names of the tools above (`subscribe.bridge.tools`); Settings › Agents shows them as features.
 - **Not relayed**: general agent questions with buttons (apart from permission cards), cost per thread, the memory
   review turns, preview sharing, the voice channel, `secret_totp` and `request_elevation` (those need the Hermes
@@ -137,7 +137,9 @@ answers them.
 
 The agent gets the same tools as a Hermes agent, with the same descriptions: `turn_outcome`, `propose_thread`, `propose_plan`,
 `propose_issue`, `propose_space_about`, `propose_action`, `acquire_action` / `release_action`, `pushed_commits`, `memory_search`,
-`memory_read`, `memory_propose`, `radar_signal` (Radar passes), `radar_clear` (managed Radar pass), `radar_profile` (Radar profile pass), plus its own
+`memory_read`, `memory_propose`, `pass_submit` (the results of the passes the hub starts: `kind` radar_signal, radar_clear,
+radar_profile, exchange_read, exchange_summary or topic_title, `data` = that kind's fields; one catalog line instead of
+six, bridge 0.3.77), plus its own
 `attachment_get` (see Attachments above). It also gets the same context with each message (space description, its
 actions, attached repos, Lounge rules).
 

@@ -8,7 +8,8 @@ message before a frame is sent.
 The board/flow tools (board_status, board_move, board_comment, board_label, board_set, flow_switch) are not hub
 frames: the bridge runs them on its flow host (FLOW_CALLS, the plugin's flowhost.py). The mail tools (MAIL_TOOLS) are
 listed only in a space whose « exchanges » module is on (the hub's deliver context says `exchanges: false` otherwise).
-Not offered: memory_review/memory_compact (turns the hub starts for a designated Hermes agent), preview, voice,
+The hub passes' results (Radar, mail summaries, topic titles) are kinds of one tool, pass_submit (PASS_KINDS).
+Not offered: the memory kinds (turns the hub starts for a designated Hermes agent), preview, voice,
 secret_totp and request_elevation (they need the Hermes plugin).
 """
 
@@ -18,11 +19,17 @@ from . import tooldefs as td
 
 SCHEMAS = [td.OUTCOME_SCHEMA, td.PROPOSE_SCHEMA, td.ASK_CHOICES_SCHEMA, td.PLAN_SCHEMA, td.ISSUE_SCHEMA, td.ABOUT_SCHEMA, td.PROPOSE_ACTION_SCHEMA, td.ACQUIRE_SCHEMA,
            td.RELEASE_SCHEMA, td.PUSHED_SCHEMA, td.MEMORY_SEARCH_SCHEMA, td.MEMORY_READ_SCHEMA, td.MEMORY_PROPOSE_SCHEMA,
-           td.TOPIC_TITLE_SCHEMA, td.SPACE_THREADS_SCHEMA, td.THREAD_READ_SCHEMA, td.SPACE_METRICS_SCHEMA, td.RADAR_SIGNAL_SCHEMA, td.RADAR_CLEAR_SCHEMA, td.RADAR_PROFILE_SCHEMA, td.RADAR_PROFILE_EDIT_SCHEMA, td.POLL_VOTE_SCHEMA, td.AGENT_CARD_SCHEMA,
+           td.SPACE_THREADS_SCHEMA, td.THREAD_READ_SCHEMA, td.SPACE_METRICS_SCHEMA, td.RADAR_PROFILE_EDIT_SCHEMA, td.POLL_VOTE_SCHEMA, td.AGENT_CARD_SCHEMA,
            td.SKILL_READ_SCHEMA, td.SKILL_PROPOSE_SCHEMA, td.DOCUMENT_WRITE_SCHEMA, td.DOCUMENT_READ_SCHEMA, td.APPLET_PROPOSE_SCHEMA, td.APPLET_LIST_SCHEMA,
-           td.REMINDER_PROPOSE_SCHEMA, td.MAIL_IMPORT_SCHEMA, td.EXCHANGE_READ_SCHEMA, td.EXCHANGE_SUMMARY_SCHEMA]
+           td.REMINDER_PROPOSE_SCHEMA, td.MAIL_IMPORT_SCHEMA]
+# Hub passes: one pass_submit tool {kind, data} (tooldefs.PASS_KINDS) over the kinds a bridge serves; the memory kinds
+# are the designated Hermes agent's. Each kind keeps its builder, refusal texts and result below, keyed by its name.
+PASS_SCHEMAS = [td.RADAR_SIGNAL_SCHEMA, td.RADAR_CLEAR_SCHEMA, td.RADAR_PROFILE_SCHEMA, td.EXCHANGE_READ_SCHEMA,
+                td.EXCHANGE_SUMMARY_SCHEMA, td.TOPIC_TITLE_SCHEMA]
+PASS_KINDS = tuple(s["name"] for s in PASS_SCHEMAS)
+SCHEMAS.append(td.pass_submit_schema(PASS_SCHEMAS))
 # Mail exchanges: offered only when the space's « exchanges » module is on (each one is read on every turn).
-MAIL_TOOLS = ("mail_import", "exchange_read", "exchange_summary")
+MAIL_TOOLS = ("mail_import",)  # exchange_read / exchange_summary: kinds of pass_submit, refused by the hub when the module is off
 # The bridge's own tool (a Hermes agent gets the files downloaded by the plugin): the bridge fetches the file itself
 # (attachments.py), the agent only names it.
 ATTACHMENT_GET_SCHEMA = {
@@ -42,7 +49,7 @@ SCHEMAS.append(ATTACHMENT_GET_SCHEMA)
 SCHEMAS += [td.BOARD_STATUS_SCHEMA, td.BOARD_COMMENT_SCHEMA, td.BOARD_MOVE_SCHEMA, td.BOARD_LABEL_SCHEMA,
             td.BOARD_SET_SCHEMA, td.FLOW_SWITCH_SCHEMA]
 NAMES = [s["name"] for s in SCHEMAS]
-SCHEMA_OF = {s["name"]: s for s in SCHEMAS}
+SCHEMA_OF = {**{s["name"]: s for s in SCHEMAS}, **{s["name"]: td.pass_schema(s) for s in PASS_SCHEMAS}}  # a kind's refusal: {kind, data}
 
 Built = td.Built  # (frame without `thread`, None) or (None, message)
 
@@ -145,7 +152,7 @@ FLOW_CALLS: Dict[str, Optional[Callable[[Any, Dict[str, Any]], str]]] = {
     "board_label": lambda h, a: h.board_label(_ref(a), _labels(a.get("add")), _labels(a.get("remove"))),
     "flow_switch": None,
 }
-assert set(BUILD) | set(FLOW_CALLS) == set(NAMES) and not set(BUILD) & set(FLOW_CALLS)
+assert set(BUILD) | set(FLOW_CALLS) == (set(NAMES) - {td.PASS_TOOL}) | set(PASS_KINDS) and not set(BUILD) & set(FLOW_CALLS)
 
 ERRORS = {
     "turn_outcome": td.OUTCOME_ERRORS, "propose_thread": td.PROPOSE_ERRORS, "propose_issue": td.ISSUE_ERRORS, "propose_plan": td.PLAN_ERRORS,
