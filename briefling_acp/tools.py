@@ -19,7 +19,7 @@ from . import tooldefs as td
 
 SCHEMAS = [td.OUTCOME_SCHEMA, td.PROPOSE_SCHEMA, td.ASK_CHOICES_SCHEMA, td.PLAN_SCHEMA, td.ISSUE_SCHEMA, td.ABOUT_SCHEMA, td.PROPOSE_ACTION_SCHEMA, td.ACQUIRE_SCHEMA,
            td.RELEASE_SCHEMA, td.PUSHED_SCHEMA, td.MEMORY_SEARCH_SCHEMA, td.MEMORY_READ_SCHEMA, td.MEMORY_PROPOSE_SCHEMA,
-           td.SPACE_THREADS_SCHEMA, td.THREAD_READ_SCHEMA, td.SPACE_METRICS_SCHEMA, td.RADAR_PROFILE_EDIT_SCHEMA, td.POLL_VOTE_SCHEMA, td.AGENT_CARD_SCHEMA,
+           td.SPACE_THREADS_SCHEMA, td.THREAD_READ_SCHEMA, td.SPACE_METRICS_SCHEMA, td.HISTORY_SEARCH_SCHEMA, td.RADAR_PROFILE_EDIT_SCHEMA, td.POLL_VOTE_SCHEMA, td.AGENT_CARD_SCHEMA,
            td.SKILL_READ_SCHEMA, td.SKILL_PROPOSE_SCHEMA, td.DOCUMENT_WRITE_SCHEMA, td.DOCUMENT_READ_SCHEMA, td.APPLET_PROPOSE_SCHEMA, td.APPLET_LIST_SCHEMA,
            td.REMINDER_PROPOSE_SCHEMA, td.MAIL_IMPORT_SCHEMA]
 # Hub passes: one pass_submit tool {kind, data} (tooldefs.PASS_KINDS) over the kinds a bridge serves; the memory kinds
@@ -120,6 +120,7 @@ BUILD: Dict[str, Callable[[Dict[str, Any]], Built]] = {
     "release_action": td.build_action("action.release"), "pushed_commits": td.build_pushed_commits, "memory_search": td.build_memory_search,
     "memory_read": td.build_memory_read, "memory_propose": td.build_memory_propose, "topic_title": td.build_topic_title,
     "space_threads": td.build_space_threads, "thread_read": td.build_thread_read, "space_metrics": td.build_space_metrics,
+    "history_search": td.build_history_search,
     "radar_signal": td.build_radar_signal,
     "radar_clear": td.build_radar_clear,
     "radar_profile": td.build_radar_profile,
@@ -161,6 +162,7 @@ ERRORS = {
     "pushed_commits": td.CI_ERRORS, "memory_search": td.MEMORY_ERRORS, "memory_read": td.MEMORY_ERRORS,
     "memory_propose": td.MEMORY_ERRORS, "topic_title": td.TITLE_ERRORS,
     "space_threads": td.INTROSPECT_ERRORS, "thread_read": td.INTROSPECT_ERRORS, "space_metrics": td.INTROSPECT_ERRORS,
+    "history_search": td.HISTORY_ERRORS,
     "radar_signal": td.RADAR_ERRORS,
     "radar_clear": td.RADAR_CLEAR_ERRORS,
     "radar_profile": td.RADAR_PROFILE_ERRORS,
@@ -214,6 +216,8 @@ def result(tool: str, frame: Dict[str, Any], answer: Dict[str, Any]) -> Dict[str
         return td.memory_result(answer)
     if tool in ("space_threads", "thread_read", "space_metrics"):
         return td.introspect_result(answer)
+    if tool == "history_search":
+        return td.history_result(answer)
     if tool == "agent_card":
         return td.agent_card_result(frame, answer)
     if tool in ("skill_read", "skill_propose"):

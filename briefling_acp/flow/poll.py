@@ -280,6 +280,11 @@ def _vet(agent: str, board: Board, items: list[Item], dry_run: bool) -> list[Ite
     out = []
     for it in items:
         want, has = needs_vetting(it), VETTING in it.labels
+        if it.perm_unknown:
+            # A permission lookup failed: neither set nor lift the label (that flapped on writers' items), and keep
+            # agents off the item for this poll only, in memory. The next poll decides.
+            out.append(it if has else replace(it, labels=it.labels + [VETTING]))
+            continue
         if want and not has:
             if not dry_run:
                 board.labels(it.ref, add=[VETTING])

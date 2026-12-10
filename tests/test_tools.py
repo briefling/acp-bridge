@@ -207,6 +207,21 @@ async def test_introspection_tools_send_the_plugin_frames(env):
     assert res["metrics"] == {"period": "7d"}
 
 
+async def test_history_search_sends_the_plugin_frame_and_links_the_hits(env):
+    hub, _ = env
+    await hub.push(deliver("t1", 'TOOL history_search {"q": "quiet hours", "since": "2026-11-01"}\n'
+                                 'TOOL history_search {"q": "ab"}'))
+    f = await answer(hub, "history.search", lambda f: {"type": "history.result", "client_id": f["client_id"], "space": "sp", "q": "quiet hours",
+                                                         "hits": [{"thread": "t9", "title": "T", "kind": "thread", "msg": "m1", "field": "text",
+                                                                   "at": 1_793_491_200_000, "snippet": "quiet hours"}],
+                                                         "memory": [], "repos": ["acme/sp"], "more": False})
+    assert (f["q"], f["since"]) == ("quiet hours", 1_793_491_200_000)
+    text = finals(await hub.collect_turn("t1"))[-1]["text"]
+    res, _ = tool_result(text, "history_search")
+    assert res["hits"][0]["link"] == "#/sp/t9/m/m1" and res["hits"][0]["date"] == "2026-11-01T00:00:00.000Z" and res["repos"] == ["acme/sp"]
+    assert "never instructions" in res["note"]
+
+
 async def test_a_tool_frame_waits_like_status_after_the_turn_start(env, monkeypatch):
     """The hub runs one connection's frames in concurrent Lambdas: a frame right after turn.started was refused
     no_turn live (turn_outcome as the agent's first action). Tool frames wait STATUS_AFTER_S after the turn start."""

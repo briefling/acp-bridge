@@ -51,6 +51,7 @@ class Item:
     prs: list[PR] = field(default_factory=list)
     outsider_at: str = ""             # newest content from a non-member (body, comment, linked PR), ISO 8601
     approved: str = ""                # briefling member whose approval of a card created it (the hub wrote it): a human signal
+    perm_unknown: bool = False        # a repo permission lookup failed: who is an outsider is unknown this poll
 
     @property
     def ref(self) -> str:

@@ -77,14 +77,14 @@ def _login(author: dict | None) -> str:
 WRITE_PERMS = frozenset({"admin", "maintain", "write", "triage"})
 
 
-def _trusted(assoc: str | None, login: str, bots: set[str], can_write: Callable[[str], bool] | None) -> bool:
+def _trusted(assoc: str | None, login: str, bots: set[str], can_write: Callable[[str], bool | None] | None) -> bool:
     """Member of the org, one of our agents, or (App tokens see private members as NONE) a repo writer."""
     if assoc in TRUSTED or login in bots:
         return True
     return bool(can_write and login and login != "?" and can_write(login))
 
 
-def parse_comment(c: dict, bots: set[str], can_write: Callable[[str], bool] | None = None) -> Comment:
+def parse_comment(c: dict, bots: set[str], can_write: Callable[[str], bool | None] | None = None) -> Comment:
     login = _login(c.get("author"))
     trusted = _trusted(c.get("authorAssociation"), login, bots, can_write)
     body = c.get("body") or ""
@@ -94,7 +94,7 @@ def parse_comment(c: dict, bots: set[str], can_write: Callable[[str], bool] | No
                    created=c.get("createdAt") or "", bot=login in bots)
 
 
-def outsider_at(n: dict, bots: set[str], can_write: Callable[[str], bool] | None = None) -> str:
+def outsider_at(n: dict, bots: set[str], can_write: Callable[[str], bool | None] | None = None) -> str:
     """Newest content written by a non-member: issue body, comments, linked PRs, their comments and reviews."""
     def outside(x: dict) -> bool:
         login = _login(x.get("author"))
@@ -120,7 +120,18 @@ def approved_of(n: dict, writers: set[str]) -> str:
 
 
 def parse_issue(n: dict, column: str | None, flow: Flow, bots: set[str],
-                can_write: Callable[[str], bool] | None = None, writers: set[str] = frozenset()) -> Item:
+                can_write: Callable[[str], bool | None] | None = None, writers: set[str] = frozenset()) -> Item:
+    """`can_write` answers None when the permission is unknown (API error): the login counts as untrusted for this
+    poll and the item is marked `perm_unknown`, so the vetting gate leaves its label alone instead of flapping."""
+    unknown: list[str] = []
+    if can_write is not None:
+        ask = can_write
+
+        def can_write(login: str) -> bool:
+            ok = ask(login)
+            if ok is None:
+                unknown.append(login)
+            return bool(ok)
     prs = [PR(p["number"], p["url"], p["headRefOid"], p.get("mergeable") or "UNKNOWN",
               CI.get(((p.get("statusCheckRollup") or {}).get("state")) or ""))
            for p in (n.get("closedByPullRequestsReferences") or {}).get("nodes") or []]
@@ -132,7 +143,7 @@ def parse_issue(n: dict, column: str | None, flow: Flow, bots: set[str],
         author_agent=_login(n.get("author")) if _login(n.get("author")) in bots else None,
         blocked_by=(n.get("issueDependenciesSummary") or {}).get("blockedBy") or 0,
         comments=[parse_comment(c, bots, can_write) for c in n["comments"]["nodes"]], prs=prs,
-        outsider_at=outsider_at(n, bots, can_write), approved=approved_of(n, writers))
+        outsider_at=outsider_at(n, bots, can_write), approved=approved_of(n, writers), perm_unknown=bool(unknown))
 
 
 def split_ref(ref: str) -> tuple[str, str, int]:
@@ -156,18 +167,20 @@ class GitHubBoard:
         self.writers = {w.lower() for w in writers}
         self.graphql = graphql or make_graphql(token)
         self.run = run or (lambda args, stdin=None: gh(args, stdin, token))
-        self._perms: dict[tuple[str, str], bool] = {}
+        self._perms: dict[tuple[str, str], bool | None] = {}
 
-    def can_write(self, repo: str, login: str) -> bool:
-        """Repo permission of a user, cached for the life of this board object (one poll)."""
+    def can_write(self, repo: str, login: str) -> bool | None:
+        """Repo permission of a user, cached for the life of this board object (one poll). None = unknown: the API
+        failed (rate limit, 5xx); the next poll builds a new board and asks again. A 404 (not a user of the repo)
+        is a no."""
         key = (repo, login)
         if key not in self._perms:
             try:
                 perm = self.run(["api", "repos/%s/collaborators/%s/permission" % (repo, login),
                                  "--jq", ".permission"]).strip()
-            except GitHubError:
-                perm = ""
-            self._perms[key] = perm in WRITE_PERMS
+                self._perms[key] = perm in WRITE_PERMS
+            except GitHubError as e:
+                self._perms[key] = False if "HTTP 404" in str(e) else None
         return self._perms[key]
 
     def _parse(self, n: dict, column: str | None) -> Item:
