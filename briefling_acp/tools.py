@@ -187,6 +187,8 @@ def refused(tool: str, code: str, detail: str = "") -> Dict[str, Any]:
         return td.with_schema(td.action_refused(code, detail), SCHEMA_OF.get(tool))
     if tool == "radar_profile_edit" and code == "bad_profile":  # the hub names the rules broken
         return {"ok": False, "error": code, "detail": f"{ERRORS[tool][code]} {detail}".strip()}
+    if tool == "document_write" and code == "bad_why":  # the hub names the faulty field
+        return td.with_schema(td.doc_refused(code, detail), SCHEMA_OF.get(tool))
     return td.with_schema({"ok": False, "error": code, "detail": ERRORS[tool].get(code, code)}, SCHEMA_OF.get(tool))
 
 

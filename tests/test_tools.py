@@ -727,9 +727,18 @@ async def test_document_tools_shared_with_the_plugin(env):
     first, refused, bad = (json.loads(r[0]) for r in res)
     assert (first["document"], first["version"], first["card"]) == ("d1", 1, "c1")
     assert refused["error"] == "too_many_versions" and "new document" in refused["detail"]
-    assert "'md' or 'html'" in json.dumps(bad)  # refused by the bridge: no 3rd doc.write frame was answered above
+    assert "'md', 'html' or 'why'" in json.dumps(bad)  # refused by the bridge: no 3rd doc.write frame was answered above
     read, _ = tool_result(text, "document_read")
     assert (read["text"], read["versions"], read["title"]) == ("# Brief", [v1], "Brief")
+
+
+async def test_a_why_document_refused_by_the_hub_names_the_faulty_field(env):
+    hub, _ = env
+    await hub.push(deliver("t1", 'TOOL document_write {"title": "Pourquoi", "format": "why", "content": {"question": "q", "summary": "s", "events": []}}'))
+    f = await answer(hub, "doc.write", lambda f: {"type": "error", "ref": f["client_id"], "code": "bad_why", "detail": "events: a list of 1 to 300 events"})
+    assert f["format"] == "why" and json.loads(f["text"])["question"] == "q"  # the object itself, sent as its JSON
+    res, _ = tool_result(finals(await hub.collect_turn("t1"))[-1]["text"], "document_write")
+    assert res["error"] == "bad_why" and res["detail"].endswith("events: a list of 1 to 300 events") and "history_search" in res["detail"]
 
 
 async def test_argument_refusals_carry_the_tool_schema_like_the_plugin(env):
