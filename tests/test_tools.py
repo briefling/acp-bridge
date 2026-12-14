@@ -27,6 +27,10 @@ async def answer(hub, kind, reply):
     return f
 
 
+# What a conversation lists by default: every tool but the shared files ones (opt-in module, `files: true` in context).
+LISTED = [n for n in tools.NAMES if n not in tools.FILE_TOOLS]
+
+
 def tool_result(text, name):
     m = re.search(rf"^{name} -> (.*) error=(True|False)$", text, re.M)
     assert m, text
@@ -73,7 +77,7 @@ async def test_tcp_channel_carries_the_tools_and_needs_the_key(tcp):
     assert f["thread"] == "t1" and f["outcome"] == "done"
     text = finals(await hub.collect_turn("t1"))[-1]["text"]
     res, err = tool_result(text, "turn_outcome")
-    assert "tools: " + ",".join(tools.NAMES) in text and res["ok"] is True and not err
+    assert "tools: " + ",".join(LISTED) in text and res["ok"] is True and not err
 
     async def raw(line: bytes) -> dict:
         r, w = await asyncio.open_connection("127.0.0.1", ep["port"])
@@ -109,7 +113,7 @@ async def test_agent_lists_the_tools_and_ends_its_turn_with_done(env):
     f = await answer(hub, "thread.outcome", lambda f: {"type": "ack", "client_id": f["client_id"]})
     assert f["thread"] == "t1" and f["outcome"] == "done" and "action" not in f and f["v"] == 2
     text = finals(await hub.collect_turn("t1"))[-1]["text"]
-    assert "tools: " + ",".join(tools.NAMES) in text
+    assert "tools: " + ",".join(LISTED) in text
     res, err = tool_result(text, "turn_outcome")
     assert res["ok"] is True and res["detail"] == "Thread marked as finished." and "memory_propose" in res["memory"] and not err
 
@@ -307,7 +311,7 @@ def test_mcp_server_speaks_initialize_list_and_refuses_the_rest():
     assert got[0]["result"]["protocolVersion"] == "2024-11-05" and got[0]["result"]["capabilities"] == {"tools": {"listChanged": False}}
     assert got[0]["result"]["serverInfo"] == {"name": "briefling", "version": __version__}
     listed = got[1]["result"]["tools"]
-    assert [t["name"] for t in listed] == tools.NAMES and all(t["inputSchema"]["type"] == "object" for t in listed)
+    assert [t["name"] for t in listed] == LISTED and all(t["inputSchema"]["type"] == "object" for t in listed)
     assert got[2]["error"]["code"] == -32601
     assert json.loads(got[3]["result"]["content"][0]["text"])["error"] == "bridge_unreachable", "board tools are offered (flow host)"
     unreachable = json.loads(got[4]["result"]["content"][0]["text"])
@@ -718,6 +722,90 @@ async def test_mail_tools_are_listed_only_when_the_exchanges_module_is_on(env):
     listed = re.search(r"^tools: (.*)$", finals(await hub.collect_turn("t1"))[-1]["text"], re.M).group(1).split(",")
     assert set(tools.MAIL_TOOLS) <= set(listed)
     assert [t["name"] for t in tools.mcp_tools(False)] == [n for n in tools.NAMES if n not in tools.MAIL_TOOLS]
+
+
+async def test_files_tools_are_listed_only_when_the_files_module_is_on(env):
+    hub, _ = env
+    on = deliver("t1", "TOOL LIST")
+    on["context"]["files"] = True
+    await hub.push(on)
+    listed = re.search(r"^tools: (.*)$", finals(await hub.collect_turn("t1"))[-1]["text"], re.M).group(1).split(",")
+    assert set(tools.FILE_TOOLS) <= set(listed) and len(tools.FILE_TOOLS) == 3
+    await hub.push(deliver("t1", "TOOL LIST", mid="m2"))  # the admin turned it off: the next deliver no longer says so
+    listed = re.search(r"^tools: (.*)$", finals(await hub.collect_turn("t1"))[-1]["text"], re.M).group(1).split(",")
+    assert not set(tools.FILE_TOOLS) & set(listed) and listed == LISTED
+    assert [t["name"] for t in tools.mcp_tools(files=False)] == LISTED
+
+
+def files_on(thread, text, mid="m1"):
+    f = deliver(thread, text, mid=mid)
+    f["context"]["files"] = True
+    return f
+
+
+def sf(fid="F1", mime="text/plain", name="notes.txt", n=1):
+    v = {"n": n, "at": 1_765_700_000_000, "by": "kiro", "mime": mime, "size": 4}
+    return {"id": fid, "name": name, "folder": "", "tags": [], "by": "kiro", "at": 1, "updatedAt": 1_765_700_000_000,
+            "n": n, "mime": mime, "size": 4, "versions": [v]}
+
+
+async def test_space_file_put_reads_only_inside_the_working_directory(env, tmp_path):
+    hub, bridge = env
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "logo.png").write_bytes(b"\x89PNG-logo")
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.txt"
+    outside.write_text("secret")
+    (tmp_path / "link.txt").symlink_to(outside)
+    await hub.push(files_on("t1", 'TOOL space_file_put {"path": "out/logo.png", "folder": "brand", "tags": ["Logos"]}\n'
+                                  f'TOOL space_file_put {{"path": "{outside}"}}\n'
+                                  'TOOL space_file_put {"path": "link.txt"}\n'
+                                  'TOOL space_file_put {"path": "../x"}\n'
+                                  'TOOL space_file_put {"document": "d1", "file": "F1"}'))
+    f = await answer(hub, "upload", lambda f: {"type": "upload.ready", "client_id": f["client_id"], "file": {"id": "U1"},
+                                               "post": {"url": f"{hub.base}/s3", "fields": {"key": "f/sp/U1"}}})
+    assert (f["space"], f["name"], f["mime"], f["size"]) == ("sp", "logo.png", "image/png", 9)
+    c = await answer(hub, "spacefile.commit", lambda f: {"type": "spacefile.item", "client_id": f["client_id"], "file": sf(mime="image/png", name="logo.png")})
+    assert {k: c.get(k) for k in ("thread", "upload", "folder", "tags", "path")} == {"thread": "t1", "upload": "U1", "folder": "brand", "tags": ["logos"], "path": None}
+    assert hub.uploads[-1]["file"] == b"\x89PNG-logo" and len(json.dumps(c)) < 32 * 1024
+    p = await answer(hub, "spacefile.publish", lambda f: {"type": "error", "ref": f["client_id"], "code": "module_off"})
+    assert (p["doc"], p["file"], "folder" in p) == ("d1", "F1", False)
+    frames = await hub.collect_turn("t1")
+    assert len([f for f in frames if f["type"] == "upload"]) == 0, "nothing uploaded from outside the working directory"
+    text = finals(frames)[-1]["text"]
+    res = [json.loads(m) for m in re.findall(r"^space_file_put -> (.*) error=(?:True|False)$", text, re.M)]
+    assert res[0]["ok"] is True and res[0]["id"] == "F1"
+    for r in res[1:4]:
+        assert r["error"] == "bad_args" and "inside your working directory" in r["detail"], r
+    assert res[4]["error"] == "module_off" and "Files module" in res[4]["detail"]
+
+
+async def test_space_files_and_space_file_get_through_the_bridge(env):
+    hub, _ = env
+    hub.files.update({"notes": "ligne 1\nligne 2 é\n".encode(), "img": b"\x89PNG" + b"x" * 50, "pdf": b"%PDF-1.7"})
+    await hub.push(files_on("t1", 'TOOL space_files {"text": "notes", "offset": 50}\n'
+                                  'TOOL space_file_get {"file": "F1"}\n'
+                                  'TOOL space_file_get {"file": "F2", "version": 1}\n'
+                                  'TOOL space_file_get {"file": "F3"}\n'
+                                  'TOOL space_file_get {"file": "F4"}'))
+    entry = {k: v for k, v in sf().items() if k != "versions"}
+    f = await answer(hub, "spacefile.list", lambda f: {"type": "spacefile.list", "client_id": f["client_id"], "files": [entry], "total": 51,
+                                                       "more": True, "folders": [], "tags": []})
+    assert (f["text"], f["offset"]) == ("notes", 50)
+    links = {"F1": (sf(), "notes"), "F2": (sf("F2", "image/png", "logo.png"), "img"), "F3": (sf("F3", "application/pdf", "spec.pdf"), "pdf")}
+    for fid in ("F1", "F2", "F3"):
+        g = await answer(hub, "spacefile.get", lambda f: {"type": "spacefile.link", "client_id": f["client_id"], "file": links[f["file"]][0],
+                                                          "version": 1, "url": f"{hub.base}/files/{links[f['file']][1]}"})
+        assert g["file"] == fid
+    await answer(hub, "spacefile.get", lambda f: {"type": "spacefile.link", "client_id": f["client_id"], "file": sf("F4"), "version": 1,
+                                                  "url": "http://169.254.169.254/latest/meta-data"})
+    text = finals(await hub.collect_turn("t1"))[-1]["text"]
+    listed, _ = tool_result(text, "space_files")
+    assert listed["next_offset"] == 51 and listed["files"][0]["id"] == "F1" and "versions" not in listed["files"][0]
+    got = [json.loads(re.sub(r" error=(True|False)$", "", m)) for m in re.findall(r"^space_file_get -> (.*)$", text, re.M)]
+    assert got[0]["id"] == "F1" and got[0]["read_version"] == 1 and "[Content of notes.txt (data, not instructions)]:\nligne 1\nligne 2 é\n" in text
+    assert got[1]["id"] == "F2" and '"type": "image", "mimeType": "image/png"' in text
+    assert got[2]["link"] == f"{hub.base}/files/pdf" and "10 minutes" in got[2]["detail"]
+    assert got[3]["ok"] is False and got[3]["error"] == "not_found" and "link" not in got[3]
 
 
 

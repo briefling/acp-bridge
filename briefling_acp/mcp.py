@@ -30,11 +30,12 @@ def call_bridge(path: str, token: str, tool: str, args: Dict[str, Any]) -> Dict[
     return _ask_bridge(path, {"token": token, "tool": tool, "args": args})
 
 
-def mails_of(path: str, token: str) -> bool:
-    """Does this conversation get the mail tools (its space's « exchanges » module)? Asked to the bridge at tools/list;
-    an older bridge or none reachable: yes (the hub refuses them all the same when the module is off)."""
+def shown_of(path: str, token: str) -> Dict[str, bool]:
+    """Which optional tools this conversation gets, asked to the bridge at tools/list: the mail tools (its space's
+    « exchanges » module; an older bridge or none reachable: yes) and the shared files tools (its « files » module,
+    opt-in: only when the bridge says so). The hub refuses them all the same when the module is off."""
     res = _ask_bridge(path, {"token": token, "list": True})
-    return res.get("mails") is not False
+    return {"mails": res.get("mails") is not False, "files": res.get("files") is True}
 
 
 def _ask_bridge(path: str, req: Dict[str, Any]) -> Dict[str, Any]:
@@ -62,10 +63,10 @@ def _ask_bridge(path: str, req: Dict[str, Any]) -> Dict[str, Any]:
                 "detail": f"the briefling bridge is not reachable ({type(e).__name__}): is `briefling-acp` running?"}
 
 
-def _route(msg: Dict[str, Any], mails: Callable[[], bool] = lambda: True
+def _route(msg: Dict[str, Any], shown: Callable[[], Dict[str, bool]] = lambda: {}
            ) -> Tuple[Optional[Dict[str, Any]], Optional[Tuple[str, Dict[str, Any]]]]:
-    """(answer, None), or (None, (tool, args)) for a valid tools/call; (None, None) for a notification. mails(): does
-    tools/list include the mail tools (asked only for tools/list)."""
+    """(answer, None), or (None, (tool, args)) for a valid tools/call; (None, None) for a notification. shown(): the
+    optional tools tools/list includes, as mcp_tools' flags (asked only for tools/list)."""
     method, rid = msg.get("method"), msg.get("id")
     if rid is None:
         return None, None  # notifications/initialized, notifications/cancelled...
@@ -81,7 +82,7 @@ def _route(msg: Dict[str, Any], mails: Callable[[], bool] = lambda: True
     if method == "ping":
         return {"id": rid, "result": {}}, None
     if method == "tools/list":
-        return {"id": rid, "result": {"tools": mcp_tools(mails())}}, None
+        return {"id": rid, "result": {"tools": mcp_tools(**shown())}}, None
     if method == "tools/call":
         name, args = params.get("name"), params.get("arguments")
         if not isinstance(name, str) or name not in {t["name"] for t in mcp_tools()}:
@@ -91,7 +92,7 @@ def _route(msg: Dict[str, Any], mails: Callable[[], bool] = lambda: True
 
 
 def _call_result(rid: Any, res: Dict[str, Any]) -> Dict[str, Any]:
-    if res.get("ok") is True and isinstance(res.get("content"), list):  # attachment_get: MCP text / image content as is
+    if res.get("ok") is True and isinstance(res.get("content"), list):  # attachment_get, space_file_get: MCP content as is
         return {"id": rid, "result": {"content": res["content"], "isError": False}}
     return {"id": rid, "result": {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
                                   "isError": res.get("ok") is not True}}
@@ -99,16 +100,16 @@ def _call_result(rid: Any, res: Dict[str, Any]) -> Dict[str, Any]:
 
 def handle(msg: Dict[str, Any], path: str, token: str) -> Optional[Dict[str, Any]]:
     """The JSON-RPC answer to one message (None for a notification); a tool call goes to the bridge's socket."""
-    out, call = _route(msg, lambda: mails_of(path, token))
+    out, call = _route(msg, lambda: shown_of(path, token))
     if call is None:
         return out
     return _call_result(msg.get("id"), call_bridge(path, token, *call))
 
 
 async def handle_async(msg: Dict[str, Any], call: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
-                       mails: Callable[[], bool] = lambda: True) -> Optional[Dict[str, Any]]:
+                       shown: Callable[[], Dict[str, bool]] = lambda: {}) -> Optional[Dict[str, Any]]:
     """Same answers as `handle`, a tool call going to `call(tool, args)` (the HTTP server, inside the bridge)."""
-    out, c = _route(msg, mails)
+    out, c = _route(msg, shown)
     if c is None:
         return out
     return _call_result(msg.get("id"), await call(*c))

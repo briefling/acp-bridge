@@ -25,6 +25,7 @@ import asyncio
 import base64
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -336,6 +337,9 @@ class Approval:
     cancelled: bool = False
 
 
+SF_READ_MAX = 100 * 1024 * 1024  # a shared file read for space_file_put: the hub's biggest cap (protocol/frames.ts maxFileBytes)
+
+
 class Bridge:
     def __init__(self, env: Dict[str, str], command: List[str], cwd: str, state_path: Optional[str] = None,
                  socket_path: Optional[str] = None, mcp_port: Optional[int] = None, mcp_host: str = "127.0.0.1",
@@ -350,6 +354,7 @@ class Bridge:
         if not self.allowed:
             logger.warning("BRIEFLING_ALLOWED_USERS is empty: every message will be dropped")
         self.agent = AcpAgent(command, cwd)
+        self.cwd = cwd
         self.command = command
         self.state_path = state_path
         self.sessions: Dict[str, str] = self._load_state()  # thread -> ACP sessionId
@@ -404,6 +409,7 @@ class Bridge:
         self.speak: Dict[str, Optional[str]] = {}  # thread -> 🔊 summary seen in this turn (None = owed, not seen)
         self.thread_space: Dict[str, str] = {}  # thread -> its space (deliver, flow task)
         self.mails_off: Set[str] = set()        # threads whose space has the « exchanges » module off (deliver context)
+        self.files_on: Set[str] = set()         # threads whose space has the « files » module on (deliver context)
         self.flow_lock = asyncio.Lock()          # the hub's flow frames, handled one at a time in arrival order
         self.flow: Optional[FlowRunner] = None
         if flow_dir is not None:
@@ -595,7 +601,7 @@ class Bridge:
                 self._spawn(self._flow_frame(frame))
         elif kind == "release":  # pushed by the hub right after a deploy
             self.on_release(frame.get("release"))
-        elif kind in ("ack", "upload.ready", "action.result", "memory.result", "introspect.result", "history.result", "agentcard.result", "radar.edited", "skill.result", "skill.proposed", "doc.result", "doc.text", "memory.proposed", "files.urls",
+        elif kind in ("ack", "upload.ready", "action.result", "memory.result", "introspect.result", "history.result", "agentcard.result", "radar.edited", "skill.result", "skill.proposed", "doc.result", "doc.text", "memory.proposed", "files.urls", "spacefile.item", "spacefile.list", "spacefile.link",
                       "flow.result", "board.items", "board.written", "flow.switched", "applet.list", "mail.imported", "exchange.read"):
             fut = self.waiting.pop(str(frame.get("client_id")), None)
             if fut and not fut.done():
@@ -630,6 +636,10 @@ class Bridge:
             self.mails_off.add(thread)
         else:
             self.mails_off.discard(thread)
+        if ctx.get("files") is True:  # the space's « files » module is on: the shared files tools are listed
+            self.files_on.add(thread)
+        else:
+            self.files_on.discard(thread)
         if author not in self.allowed:
             logger.warning("message dropped in %s: author not in BRIEFLING_ALLOWED_USERS", thread)
             return
@@ -784,27 +794,31 @@ class Bridge:
 
     async def _upload(self, thread: str, path: str, name: str, mime: str) -> Optional[str]:
         """A local file into the thread's space through the hub's presigned S3 form (the plugin's _upload)."""
-        space = self.thread_space.get(thread)
-        if not space or self.session is None:
-            return None
-        size = os.path.getsize(path)
         try:
-            ready = await self.request({"type": "upload", "space": space, "name": name, "mime": mime, "size": size})
-            post = ready["post"]
-            form = aiohttp.FormData()
-            for k, v in (post.get("fields") or {}).items():
-                form.add_field(k, v)
-            with open(path, "rb") as fh:
-                form.add_field("file", fh, filename=name, content_type=mime)  # must be the last field
-                async with self.session.post(post["url"], data=form, proxy=proxy_for(post["url"]),
-                                             timeout=aiohttp.ClientTimeout(total=120)) as r:
-                    if r.status not in (200, 201, 204):
-                        logger.warning("S3 upload failed: %s", r.status)
-                        return None
-            return str(ready["file"]["id"])
+            return await self._upload_or_raise(thread, path, name, mime)
         except (HubRefused, ConnectionError, asyncio.TimeoutError, aiohttp.ClientError, KeyError, TypeError) as e:
             logger.warning("upload failed: %s", type(e).__name__)
             return None
+
+    async def _upload_or_raise(self, thread: str, path: str, name: str, mime: str) -> str:
+        """_upload's work, raising: HubRefused (the hub's code, file_not_uploaded when S3 refuses), ConnectionError."""
+        space = self.thread_space.get(thread)
+        if not space or self.session is None:
+            raise ConnectionError("hub not connected")
+        size = os.path.getsize(path)
+        ready = await self.request({"type": "upload", "space": space, "name": name, "mime": mime, "size": size})
+        post = ready["post"]
+        form = aiohttp.FormData()
+        for k, v in (post.get("fields") or {}).items():
+            form.add_field(k, v)
+        with open(path, "rb") as fh:
+            form.add_field("file", fh, filename=name, content_type=mime)  # must be the last field
+            async with self.session.post(post["url"], data=form, proxy=proxy_for(post["url"]),
+                                         timeout=aiohttp.ClientTimeout(total=120)) as r:
+                if r.status not in (200, 201, 204):
+                    logger.warning("S3 upload failed: %s", r.status)
+                    raise HubRefused("file_not_uploaded")
+        return str(ready["file"]["id"])
 
     async def on_stop(self, frame: Dict[str, Any]) -> None:
         thread, by = frame.get("thread"), str(frame.get("by") or "")
@@ -987,7 +1001,7 @@ class Bridge:
         if self.mcp_port is None:
             return
         runner = web.AppRunner(mcp_http.app(lambda tok: self.tokens.get(tok), self.tool_call,
-                                            lambda tok: self.mails_on(self.tokens.get(tok))), access_log=None)
+                                            lambda tok: self.shown(self.tokens.get(tok))), access_log=None)
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", self.mcp_port)
         try:
@@ -1012,7 +1026,7 @@ class Bridge:
             elif self.socket_key and not secrets.compare_digest(str(req.get("key") or ""), self.socket_key):
                 res = {"ok": False, "error": "forbidden", "detail": "wrong bridge key"}
             elif req.get("list") is True:  # tools/list of the stdio server: which optional tools this conversation gets
-                res = {"ok": True, "mails": self.mails_on(self._thread_of(str(req.get("token") or "")))}
+                res = {"ok": True, **self.shown(self._thread_of(str(req.get("token") or "")))}
             else:
                 res = await self.tool_call(req)
             writer.write((json.dumps(res, ensure_ascii=False) + "\n").encode())
@@ -1025,6 +1039,11 @@ class Bridge:
     def mails_on(self, thread: Optional[str]) -> bool:
         """The mail tools for this conversation: unless its last deliver said the space's exchanges module is off."""
         return thread is None or thread not in self.mails_off
+
+    def shown(self, thread: Optional[str]) -> Dict[str, bool]:
+        """The optional tools of this conversation (tools.mcp_tools' flags): the mail tools unless its space's exchanges
+        module is off, the shared files tools only when its files module is on."""
+        return {"mails": self.mails_on(thread), "files": thread is not None and thread in self.files_on}
 
     def _thread_of(self, token: str) -> Optional[str]:
         if token:
@@ -1070,6 +1089,13 @@ class Bridge:
             if text or frame["outcome"] == "waiting":
                 await turn.flush(force=True)  # the human sees the answer before the banner
         logger.info("tool %s in %s", tool, thread)
+        if tool in ("space_file_put", "space_file_get"):  # the bridge moves the bytes itself
+            try:
+                return await (self.space_file_put(thread, frame) if tool == "space_file_put" else self.space_file_get(thread, frame))
+            except HubRefused as e:
+                return tl.refused(tool, e.code, e.detail)
+            except (ConnectionError, asyncio.TimeoutError, aiohttp.ClientError):
+                return dict(HUB_UNREACHABLE)
         if tool == "mail_import":  # one mail.import frame per mail, like the plugin
             try:
                 return await tl.import_mails(self.request, thread, frame["mails"])
@@ -1084,6 +1110,54 @@ class Bridge:
         if tool == "attachment_get":
             return await self._attachment(frame["ids"][0], answer)
         return tl.result(tool, frame, answer)
+
+    def local_file(self, path: str) -> Optional[str]:
+        """`path` as the agent gave it (absolute, or relative to the agent's working directory), resolved, when it is a
+        regular file INSIDE that working directory: the bridge may read more of the disk than a sandboxed agent, so it
+        never reads a file for it outside the folder the agent was given (no ~/.ssh, no bridge credentials)."""
+        root = os.path.realpath(self.cwd)
+        real = os.path.realpath(os.path.join(root, os.path.expanduser(path)))
+        if os.path.commonpath([root, real]) != root or not os.path.isfile(real):
+            return None
+        return real
+
+    async def space_file_put(self, thread: str, frame: Dict[str, Any]) -> Dict[str, Any]:
+        """space_file_put: a document published by its id, or a file of the working directory uploaded (the
+        attachments' presigned form) then committed. Raises HubRefused / ConnectionError like request()."""
+        if frame["type"] == "spacefile.commit":
+            real = self.local_file(frame["path"])
+            if real is None:
+                return tl.bad_args("space_file_put", (
+                    "path: a file inside your working directory (" + self.cwd + "), absolute or relative to it; the "
+                    "bridge reads nothing outside it. Copy the file there first, or put a document by its id."))
+            name = frame.get("name") or os.path.basename(real)
+            mime = att.base_mime(mimetypes.guess_type(name)[0]) or "application/octet-stream"
+            if os.path.getsize(real) > SF_READ_MAX:
+                raise HubRefused("file_too_large")
+            fid = await self._upload_or_raise(thread, real, name, mime)
+            frame = tl.td.sf_commit_frame(frame, fid)
+        answer = await self.request({**frame, "thread": thread})
+        return tl.td.space_file_put_result(answer)
+
+    async def space_file_get(self, thread: str, frame: Dict[str, Any]) -> Dict[str, Any]:
+        """space_file_get: the hub's 10-minute link, then a text or an image as MCP content (attachments.read_one); any
+        other type as the link itself (an agent in a sandbox fetches it there: no local path is handed out)."""
+        answer = await self.request({**frame, "thread": thread})
+        meta = tl.td.space_file_meta(answer)
+        url, mime = answer.get("url"), att.base_mime(tl.td.sf_version_mime(answer))
+        if not att.url_ok(url, self.ws_url) or self.session is None:
+            return {**meta, "ok": False, "error": "not_found", "detail": "The hub gave no link this bridge fetches."}
+        head = {"type": "text", "text": json.dumps(meta, ensure_ascii=False)}
+        if mime in att.IMAGE_MIME or att.is_text(mime) or tl.td.sf_is_text(mime):
+            ref = {"name": meta.get("name"), "mime": mime if mime in att.IMAGE_MIME or att.is_text(mime) else "text/plain"}
+            read = await att.read_one(self.session, ref, url, proxy_for(url))
+            if read.get("ok") is True and mime not in att.IMAGE_MIME:  # one text block: the file's facts, then its text
+                return {"ok": True, "content": [{"type": "text", "text": head["text"] + "\n" + read["content"][0]["text"]}]}
+            if read.get("ok") is True:
+                return {"ok": True, "content": [head, read["content"][-1]]}  # the image block, after the facts
+            return {**meta, **read}
+        return {**meta, "link": url, "detail": ("Not a text nor an image: download it within 10 minutes from link "
+                                                "(e.g. curl -o <name> '<link>'); space_file_get again gives a new link.")}
 
     async def _attachment(self, fid: str, answer: Dict[str, Any]) -> Dict[str, Any]:
         """attachment_get, once the hub gave (or not) a fresh URL: the bridge downloads it (attachments.read_one)."""

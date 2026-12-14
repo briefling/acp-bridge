@@ -42,7 +42,7 @@ async def test_agent_lists_the_tools_and_calls_one_over_http(http_env):
     f = await answer(hub, "thread.outcome", lambda f: {"type": "ack", "client_id": f["client_id"]})
     assert f["thread"] == "t1" and f["outcome"] == "done"
     text = finals(await hub.collect_turn("t1"))[-1]["text"]
-    assert "tools: " + ",".join(tools.NAMES) in text
+    assert "tools: " + ",".join(n for n in tools.NAMES if n not in tools.FILE_TOOLS) in text
     res, err = tool_result(text, "turn_outcome")
     assert res["ok"] is True and not err
 

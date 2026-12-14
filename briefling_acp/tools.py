@@ -21,7 +21,7 @@ SCHEMAS = [td.OUTCOME_SCHEMA, td.PROPOSE_SCHEMA, td.ASK_CHOICES_SCHEMA, td.PLAN_
            td.RELEASE_SCHEMA, td.PUSHED_SCHEMA, td.MEMORY_SEARCH_SCHEMA, td.MEMORY_READ_SCHEMA, td.MEMORY_PROPOSE_SCHEMA,
            td.SPACE_THREADS_SCHEMA, td.THREAD_READ_SCHEMA, td.SPACE_METRICS_SCHEMA, td.HISTORY_SEARCH_SCHEMA, td.RADAR_PROFILE_EDIT_SCHEMA, td.POLL_VOTE_SCHEMA, td.AGENT_CARD_SCHEMA,
            td.SKILL_READ_SCHEMA, td.SKILL_PROPOSE_SCHEMA, td.DOCUMENT_WRITE_SCHEMA, td.DOCUMENT_READ_SCHEMA, td.APPLET_PROPOSE_SCHEMA, td.APPLET_LIST_SCHEMA,
-           td.REMINDER_PROPOSE_SCHEMA, td.MAIL_IMPORT_SCHEMA]
+           td.REMINDER_PROPOSE_SCHEMA, td.MAIL_IMPORT_SCHEMA, td.SPACE_FILE_PUT_SCHEMA, td.SPACE_FILES_SCHEMA, td.SPACE_FILE_GET_SCHEMA]
 # Hub passes: one pass_submit tool {kind, data} (tooldefs.PASS_KINDS) over the kinds a bridge serves; the memory kinds
 # are the designated Hermes agent's. Each kind keeps its builder, refusal texts and result below, keyed by its name.
 PASS_SCHEMAS = [td.RADAR_SIGNAL_SCHEMA, td.RADAR_CLEAR_SCHEMA, td.RADAR_PROFILE_SCHEMA, td.EXCHANGE_READ_SCHEMA,
@@ -30,6 +30,9 @@ PASS_KINDS = tuple(s["name"] for s in PASS_SCHEMAS)
 SCHEMAS.append(td.pass_submit_schema(PASS_SCHEMAS))
 # Mail exchanges: offered only when the space's « exchanges » module is on (each one is read on every turn).
 MAIL_TOOLS = ("mail_import",)  # exchange_read / exchange_summary: kinds of pass_submit, refused by the hub when the module is off
+# Shared files of the space: offered only when the space's « files » module is on (opt-in: the deliver context says
+# `files: true`). The bridge moves the bytes itself (bridge.py space_file_put / space_file_get).
+FILE_TOOLS = td.SF_TOOLS
 # The bridge's own tool (a Hermes agent gets the files downloaded by the plugin): the bridge fetches the file itself
 # (attachments.py), the agent only names it.
 ATTACHMENT_GET_SCHEMA = {
@@ -54,10 +57,11 @@ SCHEMA_OF = {**{s["name"]: s for s in SCHEMAS}, **{s["name"]: td.pass_schema(s) 
 Built = td.Built  # (frame without `thread`, None) or (None, message)
 
 
-def mcp_tools(mails: bool = True) -> List[Dict[str, Any]]:
-    """The tools as MCP `tools/list` entries; mails=False leaves out MAIL_TOOLS (the space's exchanges module is off)."""
+def mcp_tools(mails: bool = True, files: bool = True) -> List[Dict[str, Any]]:
+    """The tools as MCP `tools/list` entries; mails=False leaves out MAIL_TOOLS (the space's exchanges module is off),
+    files=False FILE_TOOLS (its files module is off)."""
     return [{"name": s["name"], "description": s["description"], "inputSchema": s["parameters"]} for s in SCHEMAS
-            if mails or s["name"] not in MAIL_TOOLS]
+            if (mails or s["name"] not in MAIL_TOOLS) and (files or s["name"] not in FILE_TOOLS)]
 
 
 def _s(args: Dict[str, Any], key: str) -> str:
@@ -130,6 +134,7 @@ BUILD: Dict[str, Callable[[Dict[str, Any]], Built]] = {
     "document_write": td.build_document_write, "document_read": td.build_document_read,
     "applet_propose": td.build_applet_propose, "applet_list": build_applet_list, "reminder_propose": td.build_reminder_propose,
     "mail_import": build_mail_import, "exchange_read": build_exchange_read, "exchange_summary": td.build_exchange_summary,
+    "space_file_put": td.build_space_file_put, "space_files": td.build_space_files, "space_file_get": td.build_space_file_get,
 }
 
 
@@ -174,6 +179,7 @@ ERRORS = {
     "applet_propose": td.APPLET_ERRORS, "applet_list": td.APPLET_ERRORS, "reminder_propose": td.REMINDER_ERRORS,
     "mail_import": {**MODULE_OFF, **td.MAIL_ERRORS}, "exchange_read": {**MODULE_OFF, **td.EXCHANGE_ERRORS},
     "exchange_summary": {**MODULE_OFF, **td.EXCHANGE_ERRORS},
+    **{t: td.SF_ERRORS for t in FILE_TOOLS},
 }
 
 
@@ -230,6 +236,10 @@ def result(tool: str, frame: Dict[str, Any], answer: Dict[str, Any]) -> Dict[str
         return {"ok": True, "detail": td.RADAR_PROFILE_SENT}
     if tool == "radar_profile_edit":
         return td.radar_edit_result(answer)
+    if tool == "space_files":
+        return td.space_files_result(frame, answer)
+    if tool == "space_file_put":
+        return td.space_file_put_result(answer)
     if tool == "applet_list":  # same keys as the plugin's adapter.applet_list
         keep = ("id", "version", "name", "description", "emoji", "agent", "instruction", "fields", "leadsOnly")
         return {"ok": True, "applets": [{k: x[k] for k in keep if k in x} for x in answer.get("applets") or [] if isinstance(x, dict)]}
