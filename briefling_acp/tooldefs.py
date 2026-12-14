@@ -66,8 +66,9 @@ CARD_SHOWN = {
                     "the agents you named are woken once your turn ends; the leads' messages do not close it, only "
                     "a lead's closure, which comes with the votes."),
     "propose_plan": (f"Card {_AFTER_TEXT}; nothing starts until a trusted human clicks Launch the plan. Then the steps "
-                     "run in order: each step is a thread, and ending it with turn_outcome done opens the next one "
-                     "(in a board-driven space, each step becomes an issue blocked by the previous one)."),
+                     "run in their order: each step is a thread on its agent, and ending it with turn_outcome done opens "
+                     "the steps that come after it once all their dependencies are finished (in a board-driven space, "
+                     "each step becomes an issue blocked by the issues of the steps it comes after)."),
 }
 
 
@@ -374,6 +375,7 @@ PLAN_ERRORS = {
     "no_turn": "Only during a turn triggered by a trusted human in this conversation.",
     "already_proposed": ("A card is already waiting in this conversation (another agent's, or one a human acted on): "
                          "let the humans decide."),
+    "bad_agent": "A step's agent is not an agent of this space: name one listed in the message context, or leave agent out.",
     "forbidden": "Not allowed for this instance.",
     "bad_frame": (f"Invalid plan: title 1-{PLAN_TITLE_MAX} chars on one line, reason <= 500, 2 to {PLAN_STEPS_MAX} "
                   f"steps, each with a one-line title (<= {PLAN_TITLE_MAX}) and a brief (<= {MAX_BRIEF})."),
@@ -386,6 +388,9 @@ def clean_context(args: Dict[str, Any]) -> "tuple[str, str | None]":
     if len(context) > MAX_CONTEXT:
         return "", f"context too long ({len(context)} chars, max {MAX_CONTEXT}): keep the decisions, refusals, constraints and ids."
     return context, None
+
+
+PLAN_AGENT_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")  # protocol/frames.ts AGENT_RE
 
 
 def build_plan(args: Dict[str, Any]) -> "tuple[Dict[str, Any] | None, str | None]":
@@ -409,7 +414,32 @@ def build_plan(args: Dict[str, Any]) -> "tuple[Dict[str, Any] | None, str | None
             return None, f"step {i}: title is required, one line, max {PLAN_TITLE_MAX} chars."
         if not b or len(b) > MAX_BRIEF:
             return None, f"step {i}: brief is required, max {MAX_BRIEF} chars (3 to 5 lines)."
-        steps.append({"title": t, "brief": b})
+        step: Dict[str, Any] = {"title": t, "brief": b}
+        # Dependencies: 1-based numbers of EARLIER steps in the tool, 0-based indexes in the frame (protocol/plan.ts).
+        after = s.get("after")
+        if after is not None:
+            if (not isinstance(after, list) or any(isinstance(k, bool) or not isinstance(k, int) or not 1 <= k < i for k in after)
+                    or len(set(after)) != len(after)):
+                return None, f"step {i}: after must list the numbers of earlier steps (1 to {i - 1}), each once; [] = no dependency."
+            step["after"] = sorted(k - 1 for k in after)
+        agent = s.get("agent")
+        if agent is not None and str(agent).strip():
+            a = str(agent).strip().lstrip("@").lower()
+            if not PLAN_AGENT_RE.fullmatch(a):
+                return None, f"step {i}: agent must be the name of an agent of this space."
+            step["agent"] = a
+        steps.append(step)
+    # The last step must come after every other one, directly or not (one prod deploy at the end of a plan).
+    deps = [st["after"] if "after" in st else ([k - 1] if k else []) for k, st in enumerate(steps)]
+    seen, todo = {len(steps) - 1}, [len(steps) - 1]
+    while todo:
+        for k in deps[todo.pop()]:
+            if k not in seen:
+                seen.add(k)
+                todo.append(k)
+    if len(seen) != len(steps):
+        missing = ", ".join(str(k + 1) for k in range(len(steps)) if k not in seen)
+        return None, f"the last step must come after every other step, directly or through other steps (missing: {missing})."
     if repo and not REPO_RE.fullmatch(repo):
         return None, "repo must be owner/name, one of the repos listed in the message context."
     context, err = clean_context(args)
@@ -1383,17 +1413,21 @@ ELEVATION_ERRORS = {
 PLAN_SCHEMA = {
     "name": "propose_plan",
     "description": (
-        "Propose a plan of steps that run one after the other. In a Lounge topic or a thread: propose a plan of 2 to 10 steps that run one after the other, "
+        "Propose a plan of steps that run one after the other or in parallel. In a Lounge topic or a thread: propose a plan of 2 to 10 steps, "
         "approved at once by a human. Call it instead of propose_thread when a human asks for a large piece of work "
         "(\"grand chantier\", \"a plan\", several deliverables that depend on each other) and each step can be finished "
         "and checked on its own. It only shows a card with every step; nothing starts until a trusted human clicks "
-        "Launch the plan. Then, in a space without a board, briefling opens step 1 as a thread; when you end a step's "
-        "thread with turn_outcome done, it opens the next one (a waiting outcome holds the plan until the human "
-        "unblocks it). In a space driven by a GitHub board (the message context lists the attached repos), repo is "
-        "required: each step becomes an issue in that repo, blocked by the previous step's issue, and the board runs "
-        "them in order. One open card per conversation: a new proposal replaces your card still open (not yet clicked "
-        "by a human), whatever its kind; no parallel steps; to change a launched plan, a human stops "
-        "it and you propose a new one. Each brief is the step's first message (or its issue body): self-contained, "
+        "Launch the plan. Then, in a space without a board, briefling opens as threads the steps that wait for nothing; "
+        "when a step's thread ends with turn_outcome done, it opens every step whose after steps are all finished (a "
+        "waiting outcome holds what comes after it until the human unblocks it). By default each step comes after the "
+        "previous one and is done by you; set after to run steps in parallel, only on disjoint parts of the code (two "
+        "parallel steps pushing to the same files collide at rebase), and agent to give a step to another agent of the "
+        "space, chosen from their identity cards (an agent with one place runs its parallel steps one after the "
+        "other). The last step must come after every other one (it alone deploys). In a space driven by a GitHub "
+        "board (the message context lists the attached repos), repo is required: each step becomes an issue in that "
+        "repo, blocked by the issues of the steps it comes after, and the board runs them in that order. One open card "
+        "per conversation: a new proposal replaces your card still open (not yet clicked by a human), whatever its "
+        "kind; to change a launched plan, a human stops it and you propose a new one. Each brief is the step's first message (or its issue body): self-contained, "
         "readable without this conversation; in a board space the repo may be public, so no secrets."
     ),
     "parameters": {
@@ -1409,7 +1443,7 @@ PLAN_SCHEMA = {
                 "an excerpt of its message), none of the conversation's messages; a board-driven space ignores it (issues carry only their brief).")},
             "steps": {
                 "type": "array", "minItems": 2, "maxItems": PLAN_STEPS_MAX,
-                "description": "The steps, in the order they run.",
+                "description": "The steps, numbered from 1 in this order (after names them by these numbers).",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -1417,6 +1451,12 @@ PLAN_SCHEMA = {
                         "brief": {"type": "string", "description": (
                             f"3 to 5 short Markdown lines (max {MAX_BRIEF} chars): what this step delivers, how it is "
                             "checked, what is left to the next steps.")},
+                        "after": {"type": "array", "items": {"type": "integer"}, "description": (
+                            "Numbers of the earlier steps this one waits for (e.g. [1, 3]); [] = starts at launch. "
+                            "Leave it out to come after the previous step.")},
+                        "agent": {"type": "string", "description": (
+                            "Agent of this space that does this step (its name, from the message context). Leave it "
+                            "out for you.")},
                     },
                     "required": ["title", "brief"],
                 },

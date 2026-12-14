@@ -434,6 +434,21 @@ def test_build_plan_shared_with_the_plugin():
     assert "leave repo out" in tools.refused("propose_plan", "not_board")["detail"]
 
 
+def test_build_plan_after_and_agent():
+    s = lambda **k: {"title": "S", "brief": "B", **k}
+    build = tools.BUILD["propose_plan"]
+    f, err = build({"title": "P", "steps": [s(), s(agent="@Gideon", after=[]), s(after=[1]), s(after=[3, 2])]})
+    assert err is None
+    assert f["steps"] == [{"title": "S", "brief": "B"}, {"title": "S", "brief": "B", "after": [], "agent": "gideon"},
+                          {"title": "S", "brief": "B", "after": [0]}, {"title": "S", "brief": "B", "after": [1, 2]}]
+    assert "earlier steps" in build({"title": "P", "steps": [s(), s(after=[2])]})[1]
+    assert "earlier steps" in build({"title": "P", "steps": [s(), s(after=[1, 1])]})[1]
+    assert "earlier steps" in build({"title": "P", "steps": [s(), s(after=[True])]})[1]
+    assert "missing: 2" in build({"title": "P", "steps": [s(), s(after=[]), s(after=[1])]})[1]
+    assert "agent must be" in build({"title": "P", "steps": [s(), s(agent="no way")]})[1]
+    assert "agent of this space" in tools.refused("propose_plan", "bad_agent")["detail"]
+
+
 def test_memory_propose_takes_replaces_like_the_plugin():
     base = {"text": "x", "kind": "fact", "sources": ["s"], "tags": ["hub"]}
     ok, err = tools.BUILD["memory_propose"]({**base, "replaces": ["j1", "j2"]})
