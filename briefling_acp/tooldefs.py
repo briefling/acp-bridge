@@ -708,7 +708,7 @@ def with_schema(result: Dict[str, Any], schema: Any) -> Dict[str, Any]:
 # prompt only to an instance from protocol/plugin.ts PASS_SUBMIT_SINCE on (older ones still have the 11 tools).
 PASS_TOOL = "pass_submit"
 PASS_KINDS = ("radar_signal", "radar_clear", "radar_profile", "memory_review", "memory_compact", "memory_tag",
-              "memory_tag_merge", "memory_tag_threads", "exchange_read", "exchange_summary", "topic_title")
+              "memory_tag_merge", "memory_tag_threads", "exchange_read", "exchange_summary", "topic_title", "lead_sort")
 
 
 def pass_submit_schema(kinds: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -3671,6 +3671,90 @@ def build_exchange_summary(args: Dict[str, Any]) -> "tuple[Dict[str, Any] | None
         return None, EXCHANGE_ERRORS["bad_done"]
     return {"type": "exchange.summary", "id": xid, "status": status, "decisions": [d.strip() for d in decisions], "through": through,
             "requests": out, "done": done}, None
+
+
+# -- Sort pass of the pending leads (protocol/leads.ts « sort pass »): the memory agent merges or drops leads, in a hidden
+# topic the hub opens; applied with no human review, every lead touched archived and restorable from the Leads view.
+SORT_TEXT_MAX = 400  # protocol/leads.ts
+SORT_REASON_MAX = 160
+SORT_VERDICTS_MAX = 20
+SORT_MERGE_MAX = 12
+SORT_FRAME_MAX = 24_000  # bytes of verdicts per call: a WebSocket frame stays under 32 KB
+LEAD_SORT_ERRORS = {
+    "not_run": "Only in the hidden sort pass of the leads, by the agent the hub woke for it.",
+    "no_turn": "Only during your turn.",
+    "forbidden": "You do not serve this space (or it is archived).",
+    "module_off": "Leads are off in this space.",
+    "not_found": "Not a lead of this pass, or already sorted (a lead goes in one verdict only): use the ids listed in the pass's message.",
+}
+LEAD_SORT_SCHEMA = {
+    "name": "lead_sort",
+    "description": (
+        "Send verdicts of a sort pass of the space's leads. Only in the hidden sort pass the hub starts: merges = groups of "
+        f"leads asking the same work (2 to {SORT_MERGE_MAX} ids, text = one lead saying the whole work, max {SORT_TEXT_MAX} chars), "
+        f"drops = leads no longer worth doing; each with a reason (max {SORT_REASON_MAX} chars) a human reads in the sort log. "
+        f"At most {SORT_VERDICTS_MAX} verdicts per call; a lead in one verdict only; a lead named nowhere is kept. Applied at once, "
+        "archived and restorable by a lead."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "merges": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "string"}, "description": "Lead ids, 2 or more."},
+                               "text": {"type": "string", "description": f"The merged lead, max {SORT_TEXT_MAX} chars."},
+                               "reason": {"type": "string", "description": f"Why, max {SORT_REASON_MAX} chars."}},
+                "required": ["ids", "text", "reason"]}},
+            "drops": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"id": {"type": "string", "description": "Lead id."},
+                               "reason": {"type": "string", "description": f"Why, max {SORT_REASON_MAX} chars."}},
+                "required": ["id", "reason"]}},
+        },
+    },
+}
+
+
+def build_lead_sort(args: Dict[str, Any]) -> "tuple[Dict[str, Any] | None, str | None]":
+    """lead_sort arguments -> the leadsort.verdicts frame (without thread), or an error. The hub checks again."""
+    merges, drops = args.get("merges") or [], args.get("drops") or []
+    if not isinstance(merges, list) or not isinstance(drops, list):
+        return None, "merges and drops must be lists."
+    if len(merges) + len(drops) > SORT_VERDICTS_MAX:
+        return None, f"At most {SORT_VERDICTS_MAX} verdicts per call: split them over several calls."
+
+    def reason(x: Any) -> Optional[str]:
+        r = str(x or "").strip()
+        return r if r and len(r) <= SORT_REASON_MAX else None
+    out_m, out_d, seen = [], [], set()
+    for m in merges:
+        ids = m.get("ids") if isinstance(m, dict) else None
+        if not isinstance(ids, list) or not 2 <= len(ids) <= SORT_MERGE_MAX or any(not isinstance(i, str) or not i.strip() for i in ids):
+            return None, f"Each merge needs ids: 2 to {SORT_MERGE_MAX} lead ids."
+        text, why = str(m.get("text") or "").strip(), reason(m.get("reason"))
+        if not text or len(text) > SORT_TEXT_MAX:
+            return None, f"Each merge needs text: the merged lead, 1 to {SORT_TEXT_MAX} chars."
+        if not why:
+            return None, f"Each verdict needs a reason, 1 to {SORT_REASON_MAX} chars."
+        out_m.append({"ids": [i.strip() for i in ids], "text": text, "reason": why})
+        seen.update(i.strip() for i in ids)
+    for d in drops:
+        lid = str(d.get("id") or "").strip() if isinstance(d, dict) else ""
+        why = reason(d.get("reason")) if isinstance(d, dict) else None
+        if not lid or not why:
+            return None, f"Each drop needs id and reason (1 to {SORT_REASON_MAX} chars)."
+        out_d.append({"id": lid, "reason": why})
+        seen.add(lid)
+    if len(seen) != sum(len(m["ids"]) for m in out_m) + len(out_d):
+        return None, "A lead goes in one verdict only."
+    frame = {"type": "leadsort.verdicts", "merges": out_m, "drops": out_d}
+    if len(json.dumps(frame, ensure_ascii=False).encode()) > SORT_FRAME_MAX:
+        return None, "Too long for one call: split the verdicts over several calls."
+    return frame, None
+
+
+LEAD_SORT_DONE = ("Verdicts applied (archived, restorable by a lead). Send the rest in another call if any; then end your turn, "
+                  "posting nothing.")
 
 
 # -- Reminders (protocol/reminders.ts): the agent proposes a reminder card, a member adds it (module `reminders`).

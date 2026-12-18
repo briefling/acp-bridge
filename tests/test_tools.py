@@ -591,7 +591,7 @@ def test_pass_submit_one_tool_for_the_hub_passes_of_a_bridge():
     assert "pass_submit" in listed and not set(tools.td.PASS_KINDS) & set(listed), "the 11 former tools are kinds now"
     ps = next(t for t in tools.mcp_tools() if t["name"] == "pass_submit")
     assert ps["inputSchema"]["properties"]["kind"]["enum"] == ["radar_signal", "radar_clear", "radar_profile", "exchange_read",
-                                                               "exchange_summary", "topic_title"]  # no memory kind: Hermes only
+                                                               "exchange_summary", "topic_title", "lead_sort"]  # no memory kind: Hermes only
     assert all(f"- {k}: " in ps["description"] for k in tools.PASS_KINDS) and len(ps["description"].split(".")[0]) <= 80
     assert tools.td.pass_args({"kind": "memory_review", "data": {}}, tools.PASS_KINDS)[2].startswith("kind must be one of")
     assert tools.td.pass_args({"kind": "topic_title", "title": "T"}, tools.PASS_KINDS) == ("topic_title", {"title": "T"}, None)
@@ -935,3 +935,13 @@ def test_every_tool_refused_on_its_arguments_gets_its_schema():
             assert len(json.dumps(res["schema"], ensure_ascii=False, separators=(",", ":"))) <= td.SCHEMA_HINT_MAX, name
         assert tools.refused(name, "bad_frame").get("schema") == td.schema_hint(tools.SCHEMA_OF[name]), name
     assert refused >= 29, refused
+
+
+def test_lead_sort_kind_shared_with_the_plugin():
+    # The sort pass of the leads (the space's memory agent may be a bridge agent): same builder, refusal names the ids.
+    frame, err = tools.BUILD["lead_sort"]({"drops": [{"id": "a", "reason": "Fait."}]})
+    assert err is None and frame == {"type": "leadsort.verdicts", "merges": [], "drops": [{"id": "a", "reason": "Fait."}]}
+    assert "one verdict only" in tools.BUILD["lead_sort"]({"drops": [{"id": "a", "reason": "r"}, {"id": "a", "reason": "r"}]})[1]
+    r = tools.refused("lead_sort", "not_found", "a, b")
+    assert r["ok"] is False and r["detail"].endswith("Ids: a, b")
+    assert tools.result("lead_sort", frame, {"type": "ack"}) == {"ok": True, "detail": tools.td.LEAD_SORT_DONE}

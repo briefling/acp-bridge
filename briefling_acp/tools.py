@@ -25,7 +25,7 @@ SCHEMAS = [td.OUTCOME_SCHEMA, td.PROPOSE_SCHEMA, td.ASK_CHOICES_SCHEMA, td.PLAN_
 # Hub passes: one pass_submit tool {kind, data} (tooldefs.PASS_KINDS) over the kinds a bridge serves; the memory kinds
 # are the designated Hermes agent's. Each kind keeps its builder, refusal texts and result below, keyed by its name.
 PASS_SCHEMAS = [td.RADAR_SIGNAL_SCHEMA, td.RADAR_CLEAR_SCHEMA, td.RADAR_PROFILE_SCHEMA, td.EXCHANGE_READ_SCHEMA,
-                td.EXCHANGE_SUMMARY_SCHEMA, td.TOPIC_TITLE_SCHEMA]
+                td.EXCHANGE_SUMMARY_SCHEMA, td.TOPIC_TITLE_SCHEMA, td.LEAD_SORT_SCHEMA]
 PASS_KINDS = tuple(s["name"] for s in PASS_SCHEMAS)
 SCHEMAS.append(td.pass_submit_schema(PASS_SCHEMAS))
 # Mail exchanges: offered only when the space's « exchanges » module is on (each one is read on every turn).
@@ -134,6 +134,7 @@ BUILD: Dict[str, Callable[[Dict[str, Any]], Built]] = {
     "document_write": td.build_document_write, "document_read": td.build_document_read,
     "applet_propose": td.build_applet_propose, "applet_list": build_applet_list, "reminder_propose": td.build_reminder_propose,
     "mail_import": build_mail_import, "exchange_read": build_exchange_read, "exchange_summary": td.build_exchange_summary,
+    "lead_sort": td.build_lead_sort,
     "space_file_put": td.build_space_file_put, "space_files": td.build_space_files, "space_file_get": td.build_space_file_get,
 }
 
@@ -179,6 +180,7 @@ ERRORS = {
     "applet_propose": td.APPLET_ERRORS, "applet_list": td.APPLET_ERRORS, "reminder_propose": td.REMINDER_ERRORS,
     "mail_import": {**MODULE_OFF, **td.MAIL_ERRORS}, "exchange_read": {**MODULE_OFF, **td.EXCHANGE_ERRORS},
     "exchange_summary": {**MODULE_OFF, **td.EXCHANGE_ERRORS},
+    "lead_sort": td.LEAD_SORT_ERRORS,
     **{t: td.SF_ERRORS for t in FILE_TOOLS},
 }
 
@@ -191,6 +193,8 @@ def refused(tool: str, code: str, detail: str = "") -> Dict[str, Any]:
     A refused argument (bad_frame) carries the tool's schema, like the plugin."""
     if tool in ACTION_TOOLS:
         return td.with_schema(td.action_refused(code, detail), SCHEMA_OF.get(tool))
+    if tool == "lead_sort" and code == "not_found" and detail:  # the hub names the ids
+        return td.with_schema({"ok": False, "error": code, "detail": f"{ERRORS[tool][code]} Ids: {detail}"}, SCHEMA_OF.get(tool))
     if tool == "radar_profile_edit" and code == "bad_profile":  # the hub names the rules broken
         return {"ok": False, "error": code, "detail": f"{ERRORS[tool][code]} {detail}".strip()}
     if tool == "document_write" and code == "bad_why":  # the hub names the faulty field
@@ -248,6 +252,8 @@ def result(tool: str, frame: Dict[str, Any], answer: Dict[str, Any]) -> Dict[str
                 "requests": answer.get("requests") or [], "mails": answer.get("mails") or []}
     if tool == "exchange_summary":
         return {"ok": True, "detail": "Summary recorded. Go on with the next exchange of the run; post nothing."}
+    if tool == "lead_sort":
+        return {"ok": True, "detail": td.LEAD_SORT_DONE}
     if tool == "poll_vote":
         return {"ok": True, "detail": td.POLL_VOTED}
     if tool == "radar_signal":
