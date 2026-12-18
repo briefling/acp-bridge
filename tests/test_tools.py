@@ -425,6 +425,11 @@ def test_skill_tools_shared_with_the_plugin():
                               "text": "npm run e2e", "tags": ["test"], "sources": ["docs/e2e.md"]}
     _, err = tools.BUILD["skill_propose"]({"name": "run-e2e", "description": "Run e2e", "text": "npm run e2e", "tags": ["test"]})
     assert err and err.startswith("summary:"), "a text needs its summary « Use when… »"
+    # a summary that repeats the description or the name: refused before any frame, with the format and an example
+    for s in ("Run e2e", " run E2E. ", "Run-E2E"):
+        _, err = tools.BUILD["skill_propose"]({"name": "run-e2e", "description": "Run e2e", "summary": s, "text": "npm run e2e", "tags": ["test"]})
+        assert err and "Use when <situation>: <what it holds>" in err and "e.g." in err, s
+    assert "repeats the skill's name or description" in tools.refused("skill_propose", "bad_summary")["detail"], "the hub's refusal explained too"
     assert tools.result("skill_propose", ok, {"id": "k", "name": "run-e2e", "status": "pending"})["status"] == "pending"
     assert tools.result("skill_read", {"type": "skill.read", "name": "x"}, {"space": "s1", "skills": []})["skill"] is None
     # proposals still waiting: served apart, marked not validated, never mixed with the published text
@@ -869,6 +874,25 @@ async def test_document_tools_shared_with_the_plugin(env):
     assert "'md', 'html' or 'why'" in json.dumps(bad)  # refused by the bridge: no 3rd doc.write frame was answered above
     read, _ = tool_result(text, "document_read")
     assert (read["text"], read["versions"], read["title"]) == ("# Brief", [v1], "Brief")
+
+
+async def test_a_document_past_one_frame_goes_by_upload_like_the_plugin(env):
+    """60 KB: API Gateway closes a WebSocket on a frame past 32 KB, so the bridge uploads the text first and doc.write
+    names the upload."""
+    hub, _ = env
+    body = "# Plan\n\n" + "Étape « longue » du plan.\n" * 2000
+    await hub.push(deliver("t1", "TOOL document_write " + json.dumps({"title": "Plan", "format": "md", "content": body})))
+    up = await hub.next(lambda f: f["type"] == "upload")
+    assert (up["space"], up["mime"], up["size"]) == ("sp", "text/plain", len(body.encode()))
+    await hub.push({"type": "upload.ready", "client_id": up["client_id"], "file": {"id": "U1"},
+                    "post": {"url": f"{hub.base}/s3", "fields": {"key": "f/sp/U1"}}})
+    v1 = {"n": 1, "at": 5, "by": "a", "size": len(body.encode()), "title": "Plan", "format": "md"}
+    f = await answer(hub, "doc.write", lambda f: {"type": "doc.result", "client_id": f["client_id"], "thread": "t1", "msg_id": "c1",
+                                                  "doc": {"id": "d1", "thread": "t1", "title": "Plan", "format": "md", "at": 5, "by": "a", "versions": [v1]}})
+    assert (f["upload"], "text" in f) == ("U1", False) and len(json.dumps(f)) < tools.td.DOC_UPLOAD
+    assert hub.uploads[-1]["file"] == body.encode()
+    res, err = tool_result(finals(await hub.collect_turn("t1"))[-1]["text"], "document_write")
+    assert not err and (res["document"], res["version"]) == ("d1", 1)
 
 
 async def test_a_why_document_refused_by_the_hub_names_the_faulty_field(env):

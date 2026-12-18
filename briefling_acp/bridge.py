@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 from collections import OrderedDict, deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
@@ -800,19 +801,20 @@ class Bridge:
             logger.warning("upload failed: %s", type(e).__name__)
             return None
 
-    async def _upload_or_raise(self, thread: str, path: str, name: str, mime: str) -> str:
-        """_upload's work, raising: HubRefused (the hub's code, file_not_uploaded when S3 refuses), ConnectionError."""
+    async def _upload_or_raise(self, thread: str, path: Optional[str], name: str, mime: str, data: Optional[bytes] = None) -> str:
+        """_upload's work, raising: HubRefused (the hub's code, file_not_uploaded when S3 refuses), ConnectionError.
+        The bytes come from `path`, or from `data` when it is given (a document's text, document_write)."""
         space = self.thread_space.get(thread)
         if not space or self.session is None:
             raise ConnectionError("hub not connected")
-        size = os.path.getsize(path)
+        size = len(data) if data is not None else os.path.getsize(path or "")
         ready = await self.request({"type": "upload", "space": space, "name": name, "mime": mime, "size": size})
         post = ready["post"]
         form = aiohttp.FormData()
         for k, v in (post.get("fields") or {}).items():
             form.add_field(k, v)
-        with open(path, "rb") as fh:
-            form.add_field("file", fh, filename=name, content_type=mime)  # must be the last field
+        with (open(path or "", "rb") if data is None else nullcontext(data)) as body:
+            form.add_field("file", body, filename=name, content_type=mime)  # must be the last field
             async with self.session.post(post["url"], data=form, proxy=proxy_for(post["url"]),
                                          timeout=aiohttp.ClientTimeout(total=120)) as r:
                 if r.status not in (200, 201, 204):
@@ -1102,10 +1104,13 @@ class Bridge:
             except (ConnectionError, asyncio.TimeoutError):
                 return dict(HUB_UNREACHABLE)
         try:
+            if tool == "document_write" and tl.td.doc_by_upload(frame):  # past one WebSocket frame: the text by upload
+                data = frame["text"].encode("utf-8", "surrogatepass")
+                frame = tl.td.doc_upload_frame(frame, await self._upload_or_raise(thread, None, "document.txt", tl.td.DOC_UPLOAD_MIME, data))
             answer = await self.request({**frame, "thread": thread})
         except HubRefused as e:
             return tl.refused(tool, e.code, e.detail)
-        except (ConnectionError, asyncio.TimeoutError):
+        except (ConnectionError, asyncio.TimeoutError, aiohttp.ClientError):
             return dict(HUB_UNREACHABLE)
         if tool == "attachment_get":
             return await self._attachment(frame["ids"][0], answer)
