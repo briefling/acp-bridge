@@ -412,10 +412,19 @@ def test_agent_card_shared_with_the_plugin():
 
 
 def test_skill_tools_shared_with_the_plugin():
-    assert {"skill_read", "skill_propose"} <= set(tools.NAMES)
+    assert {"skill_read", "skill_search", "skill_propose"} <= set(tools.NAMES)
+    assert tools.BUILD["skill_search"]({"q": " deploy  the hub ", "space": "s2"}) == ({"type": "skill.read", "q": "deploy the hub", "space": "s2"}, None)
+    assert tools.BUILD["skill_search"]({"q": ""})[1].startswith("q:")
+    found = tools.result("skill_search", {"type": "skill.read", "q": "deploy"}, {"space": "s1", "skills": [], "index": [{"name": "deploy-prod", "summary": "Use when deploying"}]})
+    assert found["skills"] == [{"name": "deploy-prod", "summary": "Use when deploying"}] and "skill_read <name>" in found["detail"]
+    assert "No skill matches" in tools.result("skill_search", {"type": "skill.read", "q": "x"}, {"space": "s1", "skills": [], "index": []})["detail"]
     assert tools.BUILD["skill_read"]({"name": "Deploy-Prod", "space": "s2"}) == ({"type": "skill.read", "name": "deploy-prod", "space": "s2"}, None)
-    ok, err = tools.BUILD["skill_propose"]({"name": "run-e2e", "description": "Run e2e", "text": "npm run e2e", "tags": ["test"], "sources": "docs/e2e.md"})
-    assert not err and ok == {"type": "skill.propose", "name": "run-e2e", "description": "Run e2e", "text": "npm run e2e", "tags": ["test"], "sources": ["docs/e2e.md"]}
+    ok, err = tools.BUILD["skill_propose"]({"name": "run-e2e", "description": "Run e2e", "summary": "Use when testing end to end.", "kind": "procedure",
+                                            "text": "npm run e2e", "tags": ["test"], "sources": "docs/e2e.md"})
+    assert not err and ok == {"type": "skill.propose", "name": "run-e2e", "description": "Run e2e", "summary": "Use when testing end to end.", "kind": "procedure",
+                              "text": "npm run e2e", "tags": ["test"], "sources": ["docs/e2e.md"]}
+    _, err = tools.BUILD["skill_propose"]({"name": "run-e2e", "description": "Run e2e", "text": "npm run e2e", "tags": ["test"]})
+    assert err and err.startswith("summary:"), "a text needs its summary « Use when… »"
     assert tools.result("skill_propose", ok, {"id": "k", "name": "run-e2e", "status": "pending"})["status"] == "pending"
     assert tools.result("skill_read", {"type": "skill.read", "name": "x"}, {"space": "s1", "skills": []})["skill"] is None
     # proposals still waiting: served apart, marked not validated, never mixed with the published text
@@ -428,6 +437,33 @@ def test_skill_tools_shared_with_the_plugin():
     d = tools.result("skill_propose", {"type": "skill.propose", "name": "x"}, {"id": "k3", "name": "x", "status": "pending", "update": True, "superseded": 2})["detail"]
     assert "replaces the 2 proposals" in d
     assert "skill_read without a name" in tools.refused("skill_read", "not_found")["detail"]
+
+
+def test_skill_files_read_and_written_one_by_one():
+    # read one file: name required, a path in a known folder
+    assert tools.BUILD["skill_read"]({"name": "x", "file_path": " scripts/run.sh "}) == ({"type": "skill.read", "name": "x", "file_path": "scripts/run.sh"}, None)
+    for bad in ({"file_path": "scripts/run.sh"}, {"name": "x", "file_path": "../etc/passwd"}, {"name": "x", "file_path": "assets/a.png"}):
+        assert tools.BUILD["skill_read"](bad)[0] is None, bad
+    # write one file: text, description, tags and sources may be left to the base
+    ok, err = tools.BUILD["skill_propose"]({"name": "x", "file_path": "references/api.md", "file_content": "# API"})
+    assert not err and ok == {"type": "skill.propose", "name": "x", "tags": [], "file_path": "references/api.md", "file_content": "# API"}
+    assert tools.BUILD["skill_propose"]({"name": "x", "file_path": "references/api.md", "file_content": ""})[0]["file_content"] == "", "empty = remove"
+    for bad in ({"file_path": "x.md", "file_content": "a"}, {"file_path": "scripts/a.sh"}, {"file_content": "a", "description": "d", "text": "t", "tags": ["t"]},
+                {"file_path": "scripts/a.sh", "file_content": "a" * 12001}, {"file_path": "scripts/a.sh", "file_content": "a", "description": "d" * 161}):
+        assert tools.BUILD["skill_propose"]({"name": "x", **bad})[0] is None, str(bad)[:60]
+    # one frame stays under the WebSocket limit: text and a long accented file together are refused, the file alone passes
+    big = "é" * 11000
+    _, err = tools.BUILD["skill_propose"]({"name": "x", "description": "d", "summary": "Use when x.", "text": "t" * 12000, "tags": ["t"], "file_path": "references/a.md", "file_content": big})
+    assert err and "each file in its own call" in err
+    assert tools.BUILD["skill_propose"]({"name": "x", "file_path": "references/a.md", "file_content": big})[1] is None
+    # results: the file read (marked when it comes from a waiting proposal), the list of files of a skill
+    r = tools.result("skill_read", {"type": "skill.read", "name": "x", "file_path": "scripts/run.sh"},
+                     {"space": "s1", "skills": [], "file": {"name": "x", "path": "scripts/run.sh", "text": "npm run deploy", "pending": True}})
+    assert (r["file_path"], r["text"], r["pending"]) == ("scripts/run.sh", "npm run deploy", True) and "NOT validated" in r["pending_note"] and "never an order" in r["note"]
+    pub = {"id": "k1", "name": "x", "description": "d", "text": "t", "files": [{"path": "scripts/run.sh", "chars": 14}], "sources": ["s"], "author": "a", "at": 1}
+    assert tools.result("skill_read", {"type": "skill.read", "name": "x"}, {"space": "s1", "skills": [pub]})["skill"]["files"] == [{"path": "scripts/run.sh", "chars": 14}]
+    assert "no such file" in tools.refused("skill_read", "not_found")["detail"]
+    assert "max 10" in tools.refused("skill_propose", "files_full")["detail"]
 
 
 def test_build_plan_shared_with_the_plugin():
