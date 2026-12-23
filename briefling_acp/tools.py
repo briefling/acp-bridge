@@ -213,6 +213,8 @@ def result(tool: str, frame: Dict[str, Any], answer: Dict[str, Any]) -> Dict[str
         if frame["outcome"] == "waiting":
             return {"ok": True, "detail": "Shown in the thread: the human sees what you wait for."}
         return {"ok": True, "detail": "Thread marked as finished.", "memory": td.MEMORY_NUDGE}
+    if tool == "propose_space_about":
+        return td.about_result(answer)
     if tool in td.CARD_SHOWN:
         return {"ok": True, "card": answer.get("msg_id"), "detail": td.CARD_SHOWN[tool]}
     if tool == "acquire_action":
